@@ -1,0 +1,55 @@
+# Release herdr-feishu as GitHub Release assets when a v* tag is pushed.
+#
+# To release: set "version" in package.json, commit, then push a tag "v<version>".
+# The tag must match the package version, or this workflow fails. A prerelease
+# version, one that contains "-" such as 0.5.0-rc.1, is created as a GitHub
+# prerelease, so it never becomes the "latest" release.
+#
+# Installing from a release (see README): the fixed asset name in the "latest"
+# release always serves the newest stable version, and a per-version asset one
+# exact tag. No secret is needed; the runner's built-in GITHUB_TOKEN is enough.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # gh release create and asset upload
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # No lockfile is committed on purpose (see .gitignore), so this is install, not ci.
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Tag must match package.json version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "tag v$tag does not match package.json version $pkg" >&2
+            exit 1
+          fi
+      - name: Pack the install package
+        run: npm pack
+      - name: Create the release and upload the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tarball="herdr-feishu-$(node -p "require('./package.json').version").tgz"
+          # A fixed name next to the versioned one, so
+          # https://github.com/nerdneilsfield/herdr-feishu/releases/latest/download/herdr-feishu.tgz
+          # always serves the newest stable release.
+          cp "$tarball" herdr-feishu.tgz
+          prerelease="$(node -p "require('./package.json').version.includes('-') ? '--prerelease' : ''")"
+          gh release create "$GITHUB_REF_NAME" "$tarball" herdr-feishu.tgz \
+            --title "$GITHUB_REF_NAME" --generate-notes $prerelease
