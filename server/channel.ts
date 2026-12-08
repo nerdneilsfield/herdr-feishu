@@ -65,19 +65,16 @@ const cardActionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("new_terminal"),
     worktreeId: z.string().min(1),
-    workspaceName: z.string().optional(),
     pickerRevision: z.number().int(),
   }),
   z.object({
     action: z.literal("launch_agent"),
     worktreeId: z.string().min(1),
-    workspaceName: z.string().optional(),
     pickerRevision: z.number().int(),
   }),
   z.object({
     action: z.literal("pick_agent_kind"),
     worktreeId: z.string().min(1),
-    workspaceName: z.string().optional(),
     agent: z.string().min(1),
     pickerRevision: z.number().int(),
   }),

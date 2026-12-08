@@ -183,8 +183,8 @@ describe("session picker", () => {
   test("带“新开终端”和“启动 agent”两个按钮，都指明 workspace 和 picker revision", () => {
     const buttons = collectButtons(picker([])).map(callbackValue).filter((v) => v["action"] === "new_terminal" || v["action"] === "launch_agent");
     expect(buttons).toEqual([
-      { action: "new_terminal", worktreeId: "r1::/tmp/proj", pickerRevision: 3, workspaceName: "master" },
-      { action: "launch_agent", worktreeId: "r1::/tmp/proj", pickerRevision: 3, workspaceName: "master" },
+      { action: "new_terminal", worktreeId: "r1::/tmp/proj", pickerRevision: 3 },
+      { action: "launch_agent", worktreeId: "r1::/tmp/proj", pickerRevision: 3 },
     ]);
     // 两个按钮在同一个 value 前 128 个字符里就分得开，SDK 不会把它们当成同一次点击。
     expect(JSON.stringify(buttons[0]).slice(0, 128)).not.toBe(JSON.stringify(buttons[1]).slice(0, 128));
@@ -208,7 +208,7 @@ describe("启动 agent 卡", () => {
     expect(text).toContain("在 **master** 里启动哪个 agent CLI？");
     expect(text).toContain("**Claude**\n`claude`");
     const picks = collectButtons(card).map(callbackValue).filter((v) => v["action"] === "pick_agent_kind");
-    expect(picks[0]).toEqual({ action: "pick_agent_kind", agent: "claude", pickerRevision: 5, worktreeId: "r1::/tmp/proj", workspaceName: "master" });
+    expect(picks[0]).toEqual({ action: "pick_agent_kind", agent: "claude", pickerRevision: 5, worktreeId: "r1::/tmp/proj" });
     // agent 落在 value 的前 128 个字符里：同一个 workspace 里的 CLI 靠它才分得开。
     expect(new Set(picks.map((v) => JSON.stringify(v).slice(0, 128))).size).toBe(2);
     expect(callbackValue(collectButtons(card).find((b) => callbackValue(b)["action"] === "back_workspaces")!)).toEqual({ action: "back_workspaces", pickerRevision: 5 });

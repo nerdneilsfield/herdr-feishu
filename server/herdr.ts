@@ -16,7 +16,6 @@ import {
   type TerminalKey,
   type TerminalRef,
   type TerminalSummary,
-  type TickEvent,
   type WorkspaceSummary,
 } from "./contracts.js";
 import { logError } from "./log.js";
@@ -191,28 +190,33 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
   let closed = false;
   let timer: NodeJS.Timeout | undefined;
   let chain: Promise<void> = Promise.resolve();
-  let pollSeq = 0;
-  const tickHandlers = new Set<(tick: TickEvent) => void>();
+  const changeHandlers = new Set<(change: StatusChange) => void>();
+  const pollHandlers = new Set<() => void>();
 
-  function notifyTick(tick: TickEvent): void {
-    for (const handler of tickHandlers) {
-      try { handler(tick); } catch (err) { logError("herdr.tick.handler.failed", err); }
+  function emit(change: StatusChange): void {
+    for (const handler of changeHandlers) {
+      try { handler(change); } catch (err) { logError("herdr.handler.failed", err); }
     }
   }
 
-  function diff(prev: Map<string, Entry>, next: Map<string, Entry>): StatusChange[] {
-    const changes: StatusChange[] = [];
+  /** 每个成功的轮询周期一次，先于这个周期的变化事件；失败的轮询不调用。 */
+  function notifyPoll(): void {
+    for (const handler of pollHandlers) {
+      try { handler(); } catch (err) { logError("herdr.poll.handler.failed", err); }
+    }
+  }
+
+  function diff(prev: Map<string, Entry>, next: Map<string, Entry>): void {
     for (const [key, e] of next) {
       const before = prev.get(key);
-      if (!before) changes.push({ key, previous: null, next: e.summary, worktreeId: e.worktreeId });
+      if (!before) emit({ key, previous: null, next: e.summary, worktreeId: e.worktreeId });
       // 启动结束后的第一个状态当作新行：它是“就绪”，不是“跑完一轮”。
-      else if (before.starting && !e.starting) changes.push({ key, previous: null, next: e.summary, worktreeId: e.worktreeId });
-      else if (!sameTurn(before.summary, e.summary)) changes.push({ key, previous: before.summary, next: e.summary, worktreeId: e.worktreeId });
+      else if (before.starting && !e.starting) emit({ key, previous: null, next: e.summary, worktreeId: e.worktreeId });
+      else if (!sameTurn(before.summary, e.summary)) emit({ key, previous: before.summary, next: e.summary, worktreeId: e.worktreeId });
     }
     for (const [key, e] of prev) {
-      if (!next.has(key)) changes.push({ key, previous: e.summary, next: null, worktreeId: e.worktreeId });
+      if (!next.has(key)) emit({ key, previous: e.summary, next: null, worktreeId: e.worktreeId });
     }
-    return changes;
   }
 
   function paneTitle(pane: HerdrPane): string {
@@ -243,14 +247,12 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
 
   async function doPoll(): Promise<void> {
     if (closed) return;
-    const seq = ++pollSeq;
     let snap: z.output<typeof snapshotSchema>["snapshot"];
     try {
       snap = (await read(["api", "snapshot"], snapshotSchema)).snapshot;
     } catch (err) {
       if (pollOk) logError("herdr.poll.failed", err);
       pollOk = false;
-      notifyTick({ seq, ok: false });
       return;
     }
     const at = now();
@@ -288,7 +290,9 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     lastPollAt = at;
     const previous = entries;
     entries = next;
-    notifyTick({ seq, ok: true, changes: previous ? diff(previous, next) : [] });
+    notifyPoll();
+    // 只有进程里的第一份成功快照是基线；失败期间保留的旧快照，恢复后照常比较。
+    if (previous) diff(previous, next);
   }
 
   function pollOnce(): Promise<void> {
@@ -442,9 +446,14 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
       return lines.slice(-maxLines);
     },
 
-    onTick(handler) {
-      tickHandlers.add(handler);
-      return () => { tickHandlers.delete(handler); };
+    onChange(handler) {
+      changeHandlers.add(handler);
+      return () => { changeHandlers.delete(handler); };
+    },
+
+    onPoll(handler) {
+      pollHandlers.add(handler);
+      return () => { pollHandlers.delete(handler); };
     },
 
     async listInstalledAgents() {

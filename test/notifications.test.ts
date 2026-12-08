@@ -1,40 +1,101 @@
-import { describe, expect, it } from "vitest";
-import { noticeKey, unboundNotice } from "../server/notifications.js";
-import type { StatusChange } from "../server/contracts.js";
-import { PANE, T0, terminal } from "./fake-herdr.js";
+import { describe, expect, it, vi } from "vitest";
+import { registerNotifications } from "../server/notifications.js";
+import type { CardBuilders, FeishuCard, NotificationDeps, SessionController, TerminalSummary } from "../server/contracts.js";
+import { FakeHerdr, PANE, T0, WORKTREE, terminal, workspace } from "./fake-herdr.js";
 
-// 未绑定提醒的判定是纯函数（notifications.ts）；发送、去重与绑定判断在 tick 步骤里，
-// 对应的行为测试在 test/session.test.ts（“tick：未绑定目标的提醒”）。
+const OTHER = "term_2";
+const other = (state: TerminalSummary["state"], n: number) =>
+  terminal({ paneKey: OTHER, handle: OTHER, title: "别的终端", state, stateStartedAt: T0 + n });
 
-const changeOf = (previous: ReturnType<typeof terminal> | null, next: ReturnType<typeof terminal> | null): StatusChange =>
-  ({ key: PANE, previous, next, worktreeId: "r1::/tmp/proj" });
+async function flush() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
 
-describe("unboundNotice：未绑定目标的快照变化", () => {
-  it("轮次结束（working → done）提醒“结束”", () => {
-    expect(unboundNotice(changeOf(terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 + 50 }), terminal({ paneKey: PANE, state: "done", stateStartedAt: T0 + 100 })))).toBe("ended");
+function setup(boundTargetKey: string | null = PANE) {
+  const herdr = new FakeHerdr();
+  herdr.workspaces = [workspace([terminal({ paneKey: PANE }), other("done", 0)], { name: "api" })];
+  const notified = new Set<string>();
+  const apply = vi.fn();
+  const poll = vi.fn(async () => {});
+  const startup = vi.fn(async () => {});
+  const pumpQueue = vi.fn();
+  const session = {
+    boundTargetKey: () => boundTargetKey,
+    boundChatId: () => "chat-1",
+    markNotified: async (key: string) => { if (notified.has(key)) return false; notified.add(key); return true; },
+    liveReplies: { apply, poll },
+    startup,
+    pumpQueue,
+  } as unknown as SessionController;
+  const feishu = {
+    sendText: vi.fn(async () => {}),
+    sendCard: vi.fn(async (_chatId: string, _card: FeishuCard) => "msg-1"),
+    updateCard: vi.fn(async () => {}),
+  };
+  const cards = {
+    terminalEvent: (input: Record<string, unknown>) => ({ kind: "terminalEvent", ...input }),
+  } as unknown as CardBuilders;
+  const stop = registerNotifications(herdr, { session: () => session, feishu, cards } as unknown as NotificationDeps);
+  return { herdr, feishu, apply, poll, startup, pumpQueue, stop, notified };
+}
+
+describe("registerNotifications: 未绑定终端", () => {
+  it("轮次结束发短卡，同一次结束只提醒一次", async () => {
+    const t = setup();
+    t.herdr.setRow(other("working", 50));
+    await flush();
+    expect(t.feishu.sendCard).not.toHaveBeenCalled();
+    t.herdr.setRow(other("done", 100));
+    await flush();
+    expect(t.feishu.sendCard).toHaveBeenCalledWith("chat-1", {
+      kind: "terminalEvent", workspace: { id: WORKTREE, name: "api" }, terminal: other("done", 100), ended: true,
+    });
+    t.herdr.emit({ key: OTHER, previous: other("working", 0), next: other("done", 100), worktreeId: WORKTREE });
+    await flush();
+    expect(t.feishu.sendCard).toHaveBeenCalledTimes(1);
+    expect([...t.notified]).toEqual([`${OTHER}:done:${T0 + 100}`]);
+    expect(t.apply).not.toHaveBeenCalled();
+    t.stop();
   });
 
-  it("进入 waiting 或 blocked 提醒“需要处理”；回到 working 不提醒", () => {
-    expect(unboundNotice(changeOf(terminal({ paneKey: PANE }), terminal({ paneKey: PANE, state: "waiting", stateStartedAt: T0 + 100 })))).toBe("prompt");
-    expect(unboundNotice(changeOf(terminal({ paneKey: PANE, state: "waiting", stateStartedAt: T0 + 100 }), terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 + 200 })))).toBeNull();
+  it("进入 blocked 发需要处理的短卡；回到 working 不提醒", async () => {
+    const t = setup();
+    t.herdr.setRow(other("blocked", 100));
+    await flush();
+    expect(t.feishu.sendCard).toHaveBeenLastCalledWith("chat-1", expect.objectContaining({ ended: false }));
+    t.herdr.setRow(other("working", 200));
+    await flush();
+    expect(t.feishu.sendCard).toHaveBeenCalledTimes(1);
+    t.stop();
   });
 
-  it("done→done 且 stateStartedAt 变了（两次轮询之间又跑完一轮）：提醒“结束”；没变不提醒", () => {
-    expect(unboundNotice(changeOf(terminal({ paneKey: PANE }), terminal({ paneKey: PANE, stateStartedAt: T0 + 100 })))).toBe("ended");
-    expect(unboundNotice(changeOf(terminal({ paneKey: PANE }), terminal({ paneKey: PANE })))).toBeNull();
-  });
-
-  it("行消失（关闭或隐藏）不是轮次结束：不提醒", () => {
-    expect(unboundNotice(changeOf(terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 + 50 }), null))).toBeNull();
+  it("行消失不提醒", async () => {
+    const t = setup();
+    t.herdr.setRow(other("working", 50));
+    t.herdr.setRow(null);
+    await flush();
+    expect(t.feishu.sendCard).not.toHaveBeenCalled();
+    t.stop();
   });
 });
 
-describe("noticeKey：提醒的幂等键", () => {
-  it("带目标键、类别与 stateStartedAt：同一次状态变化只提醒一次", () => {
-    const change = changeOf(terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 + 50 }), terminal({ paneKey: PANE, state: "done", stateStartedAt: T0 + 100 }));
-    expect(noticeKey(change, "ended")).toBe(`${PANE}:done:${T0 + 100}`);
-    expect(noticeKey(change, "ended")).toEqual(noticeKey(change, "ended"));
-    const later = changeOf(terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 + 150 }), terminal({ paneKey: PANE, state: "done", stateStartedAt: T0 + 200 }));
-    expect(noticeKey(later, "ended")).not.toEqual(noticeKey(change, "ended"));
+describe("registerNotifications: 绑定终端与轮询", () => {
+  it("绑定终端的变化交给 liveReplies，不发短卡", async () => {
+    const t = setup(PANE);
+    t.herdr.setRow(terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 + 50 }));
+    await flush();
+    expect(t.apply).toHaveBeenCalledTimes(1);
+    expect(t.feishu.sendCard).not.toHaveBeenCalled();
+    t.stop();
+  });
+
+  it("每个成功周期：startup、liveReplies.poll、pumpQueue 各一次；取消订阅后不再触发", async () => {
+    const t = setup();
+    t.herdr.emit();
+    await flush();
+    expect(t.startup).toHaveBeenCalledTimes(1);
+    expect(t.poll).toHaveBeenCalledTimes(1);
+    expect(t.pumpQueue).toHaveBeenCalledTimes(1);
+    t.stop();
+    t.herdr.emit();
+    expect(t.pumpQueue).toHaveBeenCalledTimes(1);
   });
 });

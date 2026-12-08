@@ -61,16 +61,6 @@ export type TerminalKey = (typeof TERMINAL_KEYS)[number];
 
 export interface StatusChange { key: string; previous: TerminalSummary | null; next: TerminalSummary | null; worktreeId: string }
 
-/**
- * 适配层的周期事件：成功带这一周期的变化列表；失败只有 seq。
- * seq 在周期开始时分配、单调递增；退避按“在此之后开始的成功周期”解除。
- */
-export interface TickEvent {
-  seq: number;
-  ok: boolean;
-  changes?: StatusChange[];
-}
-
 export interface StatusSnapshot {
   herdr: { version: string; status: string } | null; // herdr status
   herdrError: string | null;
@@ -118,11 +108,12 @@ export interface HerdrPort {
   /** 终端画面尾部若干行；handle 是 terminal_id，按最近一次快照取当前 pane，终端已不在时抛错。 */
   readScreen(handle: string, maxLines: number): Promise<string[]>;
 
+  onChange(handler: (change: StatusChange) => void): () => void;
   /**
-   * 周期投递：每个轮询周期一次，成功带变化列表，失败只有 seq
-   * （seq 在周期开始时分配；修改类调用触发的立即轮询也走这里，不触发同步回调）。
+   * 每个**成功的**轮询周期调用一次，先于这个周期的变化事件（失败的轮询不调用：
+   * 回复卡读画面、未观察到的发送收尾都按它计数，把失败的轮询算进去会提前收尾）。
    */
-  onTick(handler: (tick: TickEvent) => void): () => void;
+  onPoll(handler: () => void): () => void;
   listInstalledAgents(): Promise<Array<{ id: string; name: string }>>;
   createTerminal(worktreeId: string): Promise<TerminalRef>;
   launchAgent(worktreeId: string, agent: string): Promise<TerminalRef>;
@@ -138,6 +129,11 @@ export interface HerdrPort {
 }
 
 // ───────── 绑定与轮次 ─────────
+
+export interface BindingScope {
+  readonly target: Target;
+  readonly chatId: string;
+}
 
 /** 回复卡的阶段。前三个表示轮次还在进行中。 */
 export const PHASE = {
@@ -166,31 +162,56 @@ export interface ReplyView {
 }
 
 /**
- * 会话控制器：channel 与装配的入口。全部入口只投递事件进执行器，真正的工作在步骤里做；
- * 步骤登记的效果完成后，结果作为事件回到执行器（见 server/executor.ts、server/state.ts）。
+ * 绑定终端的忙闲与回复卡。herdr 没有 turnId，轮次何时开始、何时结束规则都在实现里；
+ * session 和 notifications 只问它。
  */
+export interface LiveReplies {
+  bind(scope: BindingScope | null): void;
+  /** 终端有 agent，且正在 working（含启动中），或本进程刚发出、快照还没观察到。blocked 不算忙。 */
+  isBusy(scope: BindingScope | null): boolean;
+  /** 调用 CLI 发送**之前**登记这条消息：send 返回前会先轮询一次，回来再登记就晚了。 */
+  markSent(scope: BindingScope): void;
+  /** 撤销 markSent：这次发送确定没送达，不会开新轮次。unknown 不撤销。 */
+  unmarkSent(scope: BindingScope): void;
+  /** 绑定终端的那一行变了；next 为 null 表示行消失。别的终端的变化被忽略。 */
+  apply(change: StatusChange): void;
+  /** 每个轮询周期一次：读画面，推进未观察到的发送。 */
+  poll(): Promise<void>;
+  /** 需要处理卡上刚收到一次点击：给那张卡的按钮换一组 value。 */
+  rotateKeys(scope: BindingScope): void;
+  /**
+   * 按下键之后重新读终端画面，用新的 seq 和新画面更新需要处理卡；返回的 Promise 在写完卡之后
+   * （或过期/被换掉时）完成。session 在卡片回调里 await 它。
+   */
+  refreshAttention(scope: BindingScope): Promise<void>;
+  close(): void;
+}
+
+/** channel 与装配的入口。 */
 export interface SessionController {
-  /**
-   * 投递一条文字：入执行器即返回，不等步骤（去重、命令解析、发送决策都在步骤里）。
-   * handler 抛错等于消息凭空消失，所以这里也不抛。
-   */
+  /** 必须快速返回，不得等待 Agent turn。回复通过 FeishuPort 发出。 */
   handleText(msg: IncomingText): Promise<void>;
-  /**
-   * 投递一个卡片动作并等 toast：步骤能立即判定的当场 resolve；
-   * 要等效果结果的（审批/提问、取消、按键、切换）在效果结束时 resolve。
-   * channel 的 2.5 秒竞速不变：超时先回 loading，迟到结果体现在卡片上。
-   */
+  /** 同步给出即时 toast；耗时处理自行放后台，完成后用 FeishuPort.updateCard 写回。 */
   handleCardAction(evt: IncomingCardAction): Promise<CardResponse>;
-  /** 投递启动事件（channel.start 之后）：核对磁盘上的绑定、报告遗留的在途记录。 */
-  postStartup(): void;
-  /** 适配层的周期投递（herdr.onTick 的接收端）。 */
-  postTick(tick: TickEvent): void;
+  liveReplies: LiveReplies;
   /**
-   * 测试与有序收尾用：队列排空、没有步骤在跑、派发的效果都已回投时完成。
-   * 有永不完成的效果时它不会完成。
+   * 飞书连上之后调用：核对上次绑定的终端是否还在，开始跟进它，推进队列。
+   * herdr 还没有一份成功的快照时什么都不做，下一次轮询再试；只真正执行一次。
    */
-  idle(): Promise<void>;
-  /** 停止接收新事件，等当前步骤与已派发效果结束；未处理的事件丢弃。 */
+  startup(): Promise<void>;
+  /**
+   * 每个成功的轮询周期调用一次：绑定终端空闲（不忙、state 为 done）且队列非空时推进一次。
+   * 切走再切回、核对失败、队首被拒之后，队列靠它自己继续走。
+   */
+  pumpQueue(): void;
+  currentScope(): BindingScope | null;
+  /** 绑定目标的 targetKey（paneKey），不看是否正在切换。通知用它判断一个终端是不是绑定的那个。 */
+  boundTargetKey(): string | null;
+  /** 绑定所在的聊天；所有者还没跟机器人说过话时为 null。未绑定终端的提醒发到这里。 */
+  boundChatId(): string | null;
+  /** 通知幂等记录。返回 true 表示首次（应当发送），false 表示已处理过。 */
+  markNotified(key: string): Promise<boolean>;
+  /** 停止接收新事务并等待在途写盘完成。 */
   close(): Promise<void>;
 }
 
@@ -214,10 +235,15 @@ export interface SessionDeps {
   defaultCwd: string;
   /** 后台任务的结果轮询周期，默认 2 秒。测试用它把等待压到毫秒级。 */
   shellPollMs?: number;
-  /** 回复卡写协调器的节流间隔，默认 1 秒。测试用它压到毫秒级。 */
-  cardWriteIntervalMs?: number;
   /** 测试注入时钟。 */
   now?: () => number;
+}
+
+export interface NotificationDeps {
+  /** session 尚未就绪时返回 null，此时事件直接忽略。 */
+  session: () => SessionController | null;
+  feishu: FeishuPort;
+  cards: CardBuilders;
 }
 
 export interface HistoryMessage {
@@ -234,7 +260,7 @@ export interface Binding {
   /** 每次成功切换 +1，用于并发检查。 */
   bindingRevision: number;
   pickerMessageId: string | null;
-  /** 每次发出新的选择卡 +1；点旧卡时把它认作当前选择卡。 */
+  /** 每次发出新的选择卡 +1；只用来在按钮 value 里区分卡，不用来拒绝旧卡。 */
   pickerRevision: number;
   /** 选择卡当前停在哪一层：null = workspace 列表，否则是展开中的 workspace。刷新时留在原层。 */
   pickerWorkspaceId: string | null;
@@ -350,13 +376,6 @@ export interface QueuedMessage {
   text: string;
   /** 入队时间，用于展示与排序。 */
   at: number;
-  /**
-   * 入队时这条消息是发给 agent 的（终端当下有 agent 行）。采纳一个已经没有 agent
-   * 行的终端时，只丢弃这类消息，不把它们当 shell 命令敲进去；明确为 false 的是普通 shell
-   * 上排队的命令，照常出队。旧状态文件没有这个字段：按 true 处理（宁可丢弃并告知，
-   * 也不把它敲进 shell）。
-   */
-  forAgent?: boolean;
 }
 
 /** 每个终端的队列长度上限：排太多说明用错了地方，早报错比默默堆积好。 */
@@ -481,10 +500,9 @@ export type CardAction =
   | { action: "refresh_agents"; pickerRevision: number; workspaceId?: string }
   | { action: "page_agents"; page: number; pickerRevision: number }
   | { action: "send_key"; paneKey: string; stateStartedAt: number; key: TerminalKey }
-  /** workspaceName：卡上画的 workspace 名；herdr 重启后 id 会重排，名字对不上就不创建。旧卡没有它。 */
-  | { action: "new_terminal"; worktreeId: string; workspaceName?: string; pickerRevision: number }
-  | { action: "launch_agent"; worktreeId: string; workspaceName?: string; pickerRevision: number }
-  | { action: "pick_agent_kind"; worktreeId: string; workspaceName?: string; agent: string; pickerRevision: number }
+  | { action: "new_terminal"; worktreeId: string; pickerRevision: number }
+  | { action: "launch_agent"; worktreeId: string; pickerRevision: number }
+  | { action: "pick_agent_kind"; worktreeId: string; agent: string; pickerRevision: number }
   | { action: "switch_terminal"; worktreeId: string; paneKey: string };
 
 /** channel 已完成鉴权、私聊及消息类型校验。 */

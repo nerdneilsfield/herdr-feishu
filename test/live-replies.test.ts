@@ -1,94 +1,216 @@
-import { describe, expect, it } from "vitest";
-import {
-  expiredReplyView,
-  isPromptState,
-  newAttention,
-  terminalFinalView,
-  terminalProgressView,
-  terminalTurnView,
-  turnEnded,
-  writeIntervalElapsed,
-} from "../server/live-replies.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createLiveReplies } from "../server/live-replies.js";
+import type { CardBuilders, FeishuCard, TerminalSummary } from "../server/contracts.js";
 import { PHASE } from "../server/contracts.js";
-import { PANE, T0, terminal } from "./fake-herdr.js";
+import { FakeHerdr, PANE, TARGET, T0, terminal, workspace } from "./fake-herdr.js";
 
-// live-replies 现在只保留纯函数（回合判定与卡片内容生成）；状态驱动的行为
-// （回复卡节流、防重入）都由执行器的步骤承接，对应测试在
-// test/session.test.ts。这里只测纯函数本身。
+const NOW = T0 + 10_000;
+const START = NOW - 2_000;
+const scope = { target: TARGET, chatId: "c" };
 
-describe("turnEnded：终端轮次结束的判定", () => {
-  const done = (n: number) => terminal({ paneKey: PANE, state: "done", stateStartedAt: T0 + n });
-  it("working → done 是结束；本进程发出的（hadSent）在 done→done 也算", () => {
-    expect(turnEnded(terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 }), done(100), false)).toBe(true);
-    expect(turnEnded(done(0), done(100), true)).toBe(true);
+async function flush() { for (let i = 0; i < 100; i++) await Promise.resolve(); }
+
+function row(state: TerminalSummary["state"], n = 100, over: Partial<TerminalSummary> = {}): TerminalSummary {
+  return terminal({ paneKey: PANE, state, stateStartedAt: T0 + n, ...over });
+}
+
+function setup(initial: TerminalSummary = row("done", 0)) {
+  const herdr = new FakeHerdr();
+  herdr.workspaces = [workspace([initial])];
+  herdr.screen = ["screen-1"];
+  const feishu = {
+    sendText: vi.fn(async (_c: string, _t: string) => {}),
+    sendCard: vi.fn(async (_c: string, _card: FeishuCard) => `msg-${feishu.sendCard.mock.calls.length}`),
+    updateCard: vi.fn(async (_id: string, _card: FeishuCard) => {}),
+  };
+  const cards = {
+    reply: (view: Record<string, unknown>) => ({ kind: "reply", ...view }),
+    attention: (input: Record<string, unknown>) => ({ kind: "attention", ...input }),
+  } as unknown as CardBuilders;
+  const settled = vi.fn();
+  const left = vi.fn();
+  const live = createLiveReplies({ herdr, feishu: feishu as never, cards, onTurnSettled: settled, onAgentLeft: left });
+  live.bind(scope);
+  herdr.onChange((c) => live.apply(c));
+  herdr.onPoll(() => { void live.poll(); });
+  /** 一个成功周期；next 为新行（null 表示行消失）。 */
+  const cycle = (t: number, next?: TerminalSummary | null) => {
+    vi.setSystemTime(NOW + t);
+    if (next === undefined) herdr.emit();
+    else herdr.setRow(next);
+  };
+  const lastReply = () => {
+    const calls = [...feishu.sendCard.mock.calls.map((c) => c[1]), ...feishu.updateCard.mock.calls.map((c) => c[1])];
+    return calls.filter((c) => (c as { kind: string }).kind === "reply").at(-1) as unknown as Record<string, unknown>;
+  };
+  return { herdr, feishu, live, settled, left, cycle, lastReply };
+}
+
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe("回复卡", () => {
+  it("working 开卡，done 时用画面尾部写最终卡并发完成提醒，随后通知 session", async () => {
+    const t = setup();
+    t.cycle(0, row("working", START - T0));
+    await flush();
+    expect(t.feishu.sendCard).toHaveBeenCalledTimes(1);
+    expect(t.lastReply()).toMatchObject({ phase: PHASE.WORKING, title: `title-${PANE}` });
+    t.herdr.screen = ["最终答案"];
+    t.cycle(3_000, row("done", 5_000));
+    await flush();
+    expect(t.feishu.updateCard).toHaveBeenLastCalledWith("msg-1", expect.objectContaining({ phase: PHASE.DONE, text: "最终答案", incomplete: true }));
+    expect(t.feishu.sendText).toHaveBeenCalledWith("c", `title-${PANE} · ${PHASE.DONE}`);
+    expect(t.settled).toHaveBeenCalledTimes(1);
   });
-  it("done→done 且 stateStartedAt 变了（herdr 里是新的 completion_seq）：不论是不是本进程发的都算结束", () => {
-    expect(turnEnded(done(0), done(100), false)).toBe(true);
+
+  it("进行中画面变了才重画", async () => {
+    const t = setup();
+    t.cycle(0, row("working", 100));
+    await flush();
+    t.herdr.screen = ["a"];
+    t.cycle(1_500);
+    await flush();
+    expect(t.lastReply()).toMatchObject({ screen: ["a"] });
+    const updates = t.feishu.updateCard.mock.calls.length;
+    t.cycle(3_000);
+    await flush();
+    expect(t.feishu.updateCard.mock.calls.length).toBe(updates);
   });
-  it("done 没有变化、或上一状态是 null（行刚出现）且不是本进程发的：不算", () => {
-    expect(turnEnded(done(0), done(0), false)).toBe(false);
-    expect(turnEnded(null, done(100), false)).toBe(false);
-    expect(turnEnded(null, done(100), true)).toBe(true);
+
+  it("没有回复卡时（建卡失败）最终正文并进提醒", async () => {
+    const t = setup();
+    t.feishu.sendCard.mockRejectedValue(new Error("boom"));
+    t.cycle(0, row("working", 100));
+    await flush();
+    t.herdr.screen = ["答案"];
+    t.cycle(3_000, row("done", 5_000));
+    await flush();
+    expect(t.feishu.sendText).toHaveBeenCalledWith("c", `title-${PANE} · ${PHASE.DONE}\n答案`);
+    expect(t.settled).toHaveBeenCalledTimes(1);
   });
-  it("上一状态还在轮次里（waiting/blocked）也算结束；行消失不算", () => {
-    expect(turnEnded(terminal({ paneKey: PANE, state: "waiting", stateStartedAt: T0 }), done(100), false)).toBe(true);
-    expect(turnEnded(terminal({ paneKey: PANE, state: "working", stateStartedAt: T0 }), null, false)).toBe(false);
+
+  it("waiting 回到 working 是同一轮：不开新卡", async () => {
+    const t = setup();
+    t.cycle(0, row("working", 100));
+    await flush();
+    t.cycle(2_000, row("blocked", 200));
+    await flush();
+    t.cycle(4_000, row("working", 300));
+    await flush();
+    expect(t.feishu.sendCard.mock.calls.filter((c) => (c[1] as unknown as { kind: string }).kind === "reply")).toHaveLength(1);
+  });
+
+  it("行消失：回复卡封口为已结束，并通知 session", async () => {
+    const t = setup();
+    t.cycle(0, row("working", 100));
+    await flush();
+    t.cycle(2_000, null);
+    await flush();
+    expect(t.feishu.updateCard).toHaveBeenLastCalledWith("msg-1", expect.objectContaining({ phase: PHASE.ENDED, reason: "agent 已退出" }));
+    expect(t.left).toHaveBeenCalledTimes(1);
+    expect(t.settled).not.toHaveBeenCalled();
   });
 });
 
-describe("isPromptState", () => {
-  it("waiting 与 blocked 是提示；working、done、null 不是", () => {
-    expect(isPromptState("waiting")).toBe(true);
-    expect(isPromptState("blocked")).toBe(true);
-    expect(isPromptState("working")).toBe(false);
-    expect(isPromptState("done")).toBe(false);
-    expect(isPromptState(null)).toBe(false);
+describe("忙闲与发送标记", () => {
+  it("markSent 之后忙；快照看到 working 后由状态接管，done 时轮次结束并清除标记", async () => {
+    const t = setup();
+    expect(t.live.isBusy(scope)).toBe(false);
+    t.live.markSent(scope);
+    expect(t.live.isBusy(scope)).toBe(true);
+    t.live.unmarkSent(scope);
+    expect(t.live.isBusy(scope)).toBe(false);
+    t.live.markSent(scope);
+    t.cycle(500, row("working", 600));
+    await flush();
+    expect(t.live.isBusy(scope)).toBe(true);
+    t.cycle(3_000, row("done", 3_000));
+    await flush();
+    expect(t.live.isBusy(scope)).toBe(false);
+    expect(t.settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("发送后快照一直是旧的 done：5 个周期后按本轮结束收尾", async () => {
+    const t = setup();
+    t.live.markSent(scope);
+    for (let i = 1; i <= 4; i++) { t.cycle(i * 1000); await flush(); }
+    expect(t.settled).not.toHaveBeenCalled();
+    t.cycle(5_000);
+    await flush();
+    expect(t.settled).toHaveBeenCalledTimes(1);
+    expect(t.live.isBusy(scope)).toBe(false);
+  });
+
+  it("没有 agent 行的终端（普通 shell）永远不忙", () => {
+    const t = setup();
+    t.herdr.workspaces[0]!.agents = [];
+    t.live.bind(scope);
+    t.live.markSent(scope);
+    expect(t.live.isBusy(scope)).toBe(false);
   });
 });
 
-describe("回复卡内容", () => {
-  const row = (state: TerminalSummary2State, n = 100, tool: TerminalSummary2Tool = null) =>
-    terminal({ paneKey: PANE, state, stateStartedAt: T0 + n, tool });
-  type TerminalSummary2State = "working" | "waiting" | "blocked" | "done";
-  type TerminalSummary2Tool = { name: string; input: string | null } | null;
-
-  it("终端轮次开始：标题来自行、阶段按提示或工具", () => {
-    const view = terminalTurnView(row("working"), 123, 999);
-    expect(view).toMatchObject({ title: `title-${PANE}`, phase: PHASE.WORKING, startedAt: 123, updatedAt: 999, text: "", incomplete: false, tool: null, screen: null });
-    expect(terminalTurnView(row("waiting"), 1, 2).phase).toBe(PHASE.WAITING);
-    expect(terminalTurnView(row("working", 100, { name: "Bash", input: null }), 1, 2).phase).toBe(PHASE.TOOL);
+describe("需要处理卡", () => {
+  it("进入 blocked 发卡；状态变了就把旧卡标成过期", async () => {
+    const t = setup();
+    t.cycle(0, row("working", 100));
+    await flush();
+    t.herdr.screen = ["Allow? (y/n)"];
+    t.cycle(2_000, row("blocked", 200));
+    await flush();
+    const sent = t.feishu.sendCard.mock.calls.map((c) => c[1] as unknown as Record<string, unknown>).find((c) => c.kind === "attention");
+    expect(sent).toMatchObject({ screen: ["Allow? (y/n)"], expired: false });
+    t.cycle(4_000, row("working", 300));
+    await flush();
+    expect(t.feishu.updateCard).toHaveBeenCalledWith("msg-2", expect.objectContaining({ kind: "attention", expired: true }));
   });
 
-  it("进行中刷新：保留原 startedAt 与画面，阶段工具换成新的", () => {
-    const turn = {
-      messageId: null, sealed: false, creationFailed: false, startedAt: 123,
-      view: terminalTurnView(row("working"), 123, 1),
-    };
-    const next = terminalProgressView(turn, row("working", 100, { name: "Read", input: null }), ["tail"], 999);
-    expect(next).toMatchObject({ startedAt: 123, phase: PHASE.TOOL, tool: { name: "Read" }, screen: ["tail"], updatedAt: 999 });
+  it("绑定到一个已经 blocked 的终端：补发需要处理卡", async () => {
+    const t = setup(row("blocked", 50));
+    await flush();
+    expect(t.feishu.sendCard.mock.calls.some((c) => (c[1] as unknown as { kind: string }).kind === "attention")).toBe(true);
   });
 
-  it("终端最终卡：正文摘录、不完整标记、startedAt 没有卡时取快照", () => {
-    const view = terminalFinalView(row("done"), null, "答案", false, 999);
-    expect(view).toMatchObject({ phase: PHASE.DONE, text: "答案", incomplete: false, startedAt: T0 + 100, tool: null, screen: null });
-    const empty = terminalFinalView(row("done"), null, "", true, 999);
-    expect(empty.incomplete).toBe(true);
-  });
-
-  it("过期回复卡：封口为已结束、清空正文与画面", () => {
-    const view = expiredReplyView(terminalTurnView(row("working"), 1, 2), "会话已切换。", 999);
-    expect(view).toMatchObject({ phase: PHASE.ENDED, reason: "会话已切换。", text: "", tool: null, screen: null });
+  it("rotateKeys 和 refreshAttention 递增 seq 并更新卡片", async () => {
+    const t = setup(row("blocked", 50));
+    await flush();
+    t.live.rotateKeys(scope);
+    await flush();
+    expect(t.feishu.updateCard).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ seq: 1 }));
+    t.herdr.screen = ["新画面"];
+    await t.live.refreshAttention(scope);
+    expect(t.feishu.updateCard).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ seq: 2, screen: ["新画面"] }));
   });
 });
 
-describe("需要处理卡与节流", () => {
-  it("新 attention：记下提示的状态与时刻，画面之后补", () => {
-    const attention = newAttention(terminal({ paneKey: PANE, state: "waiting", stateStartedAt: T0 + 9 }));
-    expect(attention).toMatchObject({ state: "waiting", stateStartedAt: T0 + 9, screen: [], seq: 0, expired: false, messageId: null });
+describe("启动中的 agent", () => {
+  it("绑定到 starting 行：不开回复卡，按忙处理", async () => {
+    const t = setup(row("working", 100, { starting: true }));
+    await flush();
+    expect(t.feishu.sendCard).not.toHaveBeenCalled();
+    expect(t.live.isBusy(scope)).toBe(true);
   });
 
-  it("writeIntervalElapsed：距上次写卡满一个间隔才 true", () => {
-    expect(writeIntervalElapsed(1000, 1999)).toBe(false);
-    expect(writeIntervalElapsed(1000, 2000)).toBe(true);
+  it("starting → 就绪（done）不是轮次结束：不发完成提醒，不通知 session", async () => {
+    const t = setup(row("working", 100, { starting: true }));
+    t.cycle(1_000, row("done", 1_000));
+    await flush();
+    expect(t.feishu.sendText).not.toHaveBeenCalled();
+    expect(t.settled).not.toHaveBeenCalled();
+    expect(t.live.isBusy(scope)).toBe(false);
+  });
+});
+
+describe("绑定与关闭", () => {
+  it("重新绑定后旧终端的变化被忽略；close 之后什么都不做", async () => {
+    const t = setup();
+    t.live.bind({ target: { ...TARGET, paneKey: "other", handle: "other" }, chatId: "c" });
+    t.cycle(0, row("working", 100));
+    await flush();
+    expect(t.feishu.sendCard).not.toHaveBeenCalled();
+    t.live.close();
+    t.live.markSent(scope);
+    expect(t.live.isBusy(scope)).toBe(false);
   });
 });

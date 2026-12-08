@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { createCardBuilders } from "./server/cards";
 import { createFeishuChannel } from "./server/channel";
+import { targetKey } from "./server/contracts";
 import type { BridgeConfig, CardBuilders, FeishuChannel, HerdrPort, ShellPort, Store } from "./server/contracts";
 import { idHint, logError, logInfo } from "./server/log";
 import { createHerdrPort } from "./server/herdr";
+import { registerNotifications } from "./server/notifications";
 import { createSession } from "./server/session";
 import { createShellPort, defaultShell } from "./server/shell";
 import { createFileStore } from "./server/store";
@@ -65,13 +67,14 @@ export interface BridgeParts {
 }
 
 /**
- * 装配：先建 session（执行器随它构造、磁盘上的绑定装成“未知”，任何早到的文字都按忙处理），
- * 挂上适配层的周期投递，再取基线快照，最后连飞书、投递 startup。返回关闭函数，重复调用没有副作用。
+ * 装配：先让 herdr 适配层取到基线快照，再建 session、挂上通知，最后连飞书——
+ * 飞书消息进来时 session 必须已就绪。返回关闭函数，重复调用没有副作用。
  */
 export async function startBridge(config: BridgeConfig, parts: BridgeParts): Promise<() => Promise<void>> {
   const { herdr, channel, store } = parts;
   const cards = parts.cards ?? createCardBuilders(parts.now);
   logInfo("startup.session.loading", { stateFile: config.stateFile });
+  await herdr.start();
   const session = await createSession({
     ownerOpenId: config.ownerOpenId,
     store,
@@ -82,19 +85,18 @@ export async function startBridge(config: BridgeConfig, parts: BridgeParts): Pro
     defaultCwd: process.cwd(),
     now: parts.now,
   });
-  // 适配层的每个周期（成功带变化与可用性、失败只有 seq）投递进执行器。
-  const stopTicks = herdr.onTick((tick) => session.postTick(tick));
-  await herdr.start();
+  const stopNotifications = registerNotifications(herdr, { session: () => session, feishu: channel.port, cards });
   await channel.start(session);
   // 飞书连上了才核对上次的绑定、推进队列：这两件事都要往聊天里发消息。
-  session.postStartup();
-  logInfo("startup.ready", { herdrReady: herdr.isReady() });
+  await session.startup();
+  const readyScope = session.currentScope();
+  logInfo("startup.ready", { herdrReady: herdr.isReady(), target: readyScope ? idHint(targetKey(readyScope.target)) : undefined });
   let stopped = false;
   return async () => {
     if (stopped) return;
     stopped = true;
     logInfo("shutdown.started");
-    stopTicks();
+    stopNotifications();
     // 并行收尾，各自吞掉错误。
     await Promise.allSettled([channel.stop(), session.close(), herdr.close()]);
   };

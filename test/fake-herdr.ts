@@ -6,14 +6,14 @@ import type {
   TerminalKey,
   TerminalRef,
   TerminalSummary,
-  TickEvent,
   Target,
   WorkspaceSummary,
 } from "../server/contracts.js";
 
 export const WORKTREE = "r1::/tmp/proj";
-export const PANE = "tab-1:leaf-1";
-export const HANDLE = "term_1";
+/** herdr 里 handle 就是 terminal_id，与 paneKey 相同。 */
+export const PANE = "term_1";
+export const HANDLE = PANE;
 export const REF: TerminalRef = { worktreeId: WORKTREE, paneKey: PANE, handle: HANDLE };
 export const TARGET: Target = { kind: "terminal", worktreeId: WORKTREE, paneKey: PANE, handle: HANDLE };
 /** 快照里 stateStartedAt 的基准：一个比测试里的“现在”早的 epoch 毫秒。
@@ -29,6 +29,7 @@ export function terminal(over: Partial<TerminalSummary> & { paneKey: string }): 
     stateStartedAt: T0,
     lastAssistantMessage: null,
     tool: null,
+    worktreeId: WORKTREE,
     ...over,
   };
 }
@@ -49,7 +50,7 @@ function sameTurn(a: TerminalSummary, b: TerminalSummary): boolean {
 
 /**
  * 测试用的 herdr 端口：不跑 CLI，只记录调用。
- * 投递顺序照搬适配层：每个周期先跑轮询回调，再发这一周期的变化。
+ * 投递顺序照搬适配层：每个成功的周期先跑轮询回调，再发这一周期的变化。
  */
 export class FakeHerdr implements HerdrPort {
   ready = true;
@@ -61,7 +62,7 @@ export class FakeHerdr implements HerdrPort {
   statusBehavior: (() => Promise<StatusSnapshot>) | null = null;
 
   sends: Array<{ ref: TerminalRef; text: string; as: "agent" | "shell" }> = [];
-  keys: Array<{ ref: TerminalRef; key: TerminalKey }> = [];
+  keys: Array<{ ref: TerminalRef; key: TerminalKey; expect: { kind: "prompt"; stateStartedAt: number | null } | { kind: "interrupt" } }> = [];
   /** send / sendKey 的结果，按先后取用；用完都是 ok。 */
   sendResults: SendResult[] = [];
   keyResults: SendResult[] = [];
@@ -75,8 +76,6 @@ export class FakeHerdr implements HerdrPort {
   freshScript: Array<TerminalSummary | null | "throw"> = [];
   /** 设置后 getTerminalFresh 先等它：用来把一次切换按在“核对中”。 */
   freshGate: Promise<void> | null = null;
-  /** 多个核对按住的闸门，按先后取用（先点 B 再点 C 的场景）。 */
-  freshGates: Array<Promise<void>> = [];
   /** 设置后 send / listTerminals 先等它。 */
   sendGate: Promise<void> | null = null;
   listGate: Promise<void> | null = null;
@@ -96,8 +95,8 @@ export class FakeHerdr implements HerdrPort {
   /** launchAgent 之后 agent 行有没有马上进快照。真实的 herdr 要等 agent 自己报到，所以默认没有。 */
   launchRowReported = false;
 
-  private tickHandlers = new Set<(tick: TickEvent) => void>();
-  private tickSeq = 0;
+  private changeHandlers = new Set<(change: StatusChange) => void>();
+  private pollHandlers = new Set<() => void>();
 
   row(paneKey: string): TerminalSummary | null {
     for (const w of this.workspaces) {
@@ -120,23 +119,13 @@ export class FakeHerdr implements HerdrPort {
     this.emit({ key: paneKey, previous, next, worktreeId: w.id });
   }
 
-  /** 一个轮询周期，带这一周期的变化（可以没有）；失败的周期用 emitFailed。 */
+  /** 一个成功的轮询周期，带这一周期的变化（可以没有）。 */
   emit(...changes: StatusChange[]): void {
-    const tick: TickEvent = { seq: ++this.tickSeq, ok: true, changes };
-    for (const handler of this.tickHandlers) handler(tick);
+    for (const handler of this.pollHandlers) handler();
+    for (const change of changes) for (const handler of this.changeHandlers) handler(change);
   }
 
-  /** 一个失败的轮询周期：只有 seq。 */
-  emitFailed(): void {
-    const tick: TickEvent = { seq: ++this.tickSeq, ok: false };
-    for (const handler of this.tickHandlers) handler(tick);
-  }
-
-  async start(): Promise<void> {
-    // 真实适配层在 start() 里跑第一次轮询，结果通过 onTick 投递（即使没有变化）。
-    // 替身照样投一次：覆盖“第一个 tick 早于 startup 进入执行器”的装配顺序。
-    this.emit();
-  }
+  async start(): Promise<void> {}
   isReady(): boolean {
     return this.ready;
   }
@@ -153,8 +142,7 @@ export class FakeHerdr implements HerdrPort {
   }
   async getTerminalFresh(ref: TerminalRef): Promise<TerminalSummary | null> {
     this.freshCalls.push({ ...ref });
-    const gate = this.freshGates.length > 0 ? this.freshGates.shift()! : this.freshGate;
-    if (gate) await gate;
+    if (this.freshGate) await this.freshGate;
     this.emit();
     const scripted = this.freshScript.shift();
     if (scripted === "throw") throw new Error("cli failed");
@@ -169,8 +157,8 @@ export class FakeHerdr implements HerdrPort {
     this.emit();
     return result;
   }
-  async sendKey(ref: TerminalRef, key: TerminalKey): Promise<SendResult> {
-    this.keys.push({ ref: { ...ref }, key });
+  async sendKey(ref: TerminalRef, key: TerminalKey, expect: { kind: "prompt"; stateStartedAt: number | null } | { kind: "interrupt" }): Promise<SendResult> {
+    this.keys.push({ ref: { ...ref }, key, expect });
     const result = this.keyResults.shift() ?? { ok: true };
     this.emit();
     return result;
@@ -181,9 +169,13 @@ export class FakeHerdr implements HerdrPort {
     return this.screen.slice(-maxLines);
   }
 
-  onTick(handler: (tick: TickEvent) => void): () => void {
-    this.tickHandlers.add(handler);
-    return () => { this.tickHandlers.delete(handler); };
+  onChange(handler: (change: StatusChange) => void): () => void {
+    this.changeHandlers.add(handler);
+    return () => { this.changeHandlers.delete(handler); };
+  }
+  onPoll(handler: () => void): () => void {
+    this.pollHandlers.add(handler);
+    return () => { this.pollHandlers.delete(handler); };
   }
   /** 新终端默认出现在 terminal list 里（适配层的修改类调用返回前会立即轮询）。 */
   private listNew(ref: TerminalRef, title: string): void {
@@ -198,7 +190,7 @@ export class FakeHerdr implements HerdrPort {
     this.created.push(worktreeId);
     const scripted = this.createResults.shift();
     if (scripted === "throw") throw new Error("terminal create failed");
-    const ref = scripted ?? { worktreeId, paneKey: "tab-new:leaf-new", handle: "term_new" };
+    const ref = scripted ?? { worktreeId, paneKey: "term_new", handle: "term_new" };
     this.listNew(ref, "zsh");
     return ref;
   }
@@ -206,7 +198,7 @@ export class FakeHerdr implements HerdrPort {
     this.launched.push({ worktreeId, agent });
     const scripted = this.launchResults.shift();
     if (scripted === "throw") throw new Error("agent launch failed");
-    const ref = scripted ?? { worktreeId, paneKey: "tab-launch:leaf-launch", handle: "term_launch" };
+    const ref = scripted ?? { worktreeId, paneKey: "term_launch", handle: "term_launch" };
     // 在 terminal list 里它已经有了；agent 行要等它报到。
     this.listNew(ref, `title-${agent}`);
     if (this.launchRowReported) this.setRow(terminal({ paneKey: ref.paneKey, handle: ref.handle, agent, title: `title-${agent}` }));

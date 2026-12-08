@@ -450,8 +450,8 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         elements.push(splitRow(md(terminalLine(t)), action));
       }
       elements.push(...actionRows([
-        button("新开终端", { action: "new_terminal", worktreeId: workspace.id, pickerRevision, workspaceName: workspace.name }),
-        button("启动 agent", { action: "launch_agent", worktreeId: workspace.id, pickerRevision, workspaceName: workspace.name }),
+        button("新开终端", { action: "new_terminal", worktreeId: workspace.id, pickerRevision }),
+        button("启动 agent", { action: "launch_agent", worktreeId: workspace.id, pickerRevision }),
       ]));
       elements.push(...actionRows([
         button("返回 workspace", { action: "back_workspaces", pickerRevision }),
@@ -478,7 +478,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         // agent 放在 worktreeId 前面：SDK 按 value 前 128 个字符区分按钮。
         elements.push(splitRow(
           md(`**${oneLine(a.name)}**\n\`${oneLine(a.id)}\``),
-          button("选择", { action: "pick_agent_kind", agent: a.id, pickerRevision, worktreeId: workspace.id, workspaceName: workspace.name }, "primary"),
+          button("选择", { action: "pick_agent_kind", agent: a.id, pickerRevision, worktreeId: workspace.id }, "primary"),
         ));
       }
       elements.push(...actionRows([

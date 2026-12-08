@@ -46,10 +46,10 @@ One Node process holds a long-lived Feishu WebSocket and translates between chat
 
 - `index.server.ts` is the entry point. It reads configuration from the environment, builds every component, and shuts them down on SIGINT/SIGTERM.
 - `server/channel.ts` owns Feishu: the `@larksuite/channel` connection, owner allowlist, private-chat-only check, card action validation, and the 3-second card callback deadline. It knows nothing about the host.
-- `server/session.ts` is the orchestrator. It routes text and card actions, owns the binding (which target the chat is talking to), the picker, the message queue, `/shell`, and every command. It talks to the host only through the port type in `server/contracts.ts`.
+- `server/session.ts` is the orchestrator. It routes text and card actions, owns the binding (which target the chat is talking to), the picker, the message queue, `/shell`, and every command. It is plain async code with no serial executor: each handler runs on its own, and old picker, navigation and history cards keep working. The only card guards are the owner/chat check, the `/shell` confirmation, and the key-press "prompt changed" check. The binding follows its terminal across workspaces. It talks to the host only through the port type in `server/contracts.ts`.
 - `server/cards.ts` builds Feishu card JSON (schema 2.0). Pure functions; no I/O.
-- `server/live-replies.ts` keeps one reply card per turn updated, at most once a second.
-- `server/notifications.ts` turns host events (turn ended, needs attention) into chat messages and cards.
+- `server/live-replies.ts` decides busy/idle and turn start/end for the bound terminal and keeps one reply card per turn updated, at most once a second. The final text is the screen tail. A starting agent (`launch_pending`) opens no card, its messages queue, and becoming ready is not a turn end.
+- `server/notifications.ts` subscribes to the port's `onChange` (a row changed) and `onPoll` (a successful poll): bound-terminal changes go to live-replies, other terminals get a short card; each poll runs `startup`, live-replies' poll and the queue pump.
 - `server/history.ts` serves `/history`.
 - `server/store.ts` persists state (binding, dedup table, queue, shell jobs) with a temp-file-plus-rename write. `server/shell.ts` runs detached host shell commands and guards dangerous ones behind a confirmation card. `server/log.ts` redacts secrets.
 - The herdr adapter (`server/herdr.ts`) is the only file that runs the CLI or knows its JSON.
@@ -58,7 +58,7 @@ One Node process holds a long-lived Feishu WebSocket and translates between chat
 
 How herdr shapes the port:
 
-- The chat binds to a terminal. Its key (`paneKey`) and its `handle` are both herdr's `terminal_id`, which survives moving the pane to another workspace. Never store a `pane_id`: the adapter looks the current one up in the snapshot by `terminal_id` for every operation (send, key and close take a side-effect-free `peek()` first: one `api snapshot` that does not touch the poll state or emit a tick, so the session's "sent, not yet observed" record and its poll count are not disturbed). After a full herdr restart the old `terminal_id` is gone and the binding is dropped; `pane_id`s are reused then.
+- The chat binds to a terminal. Its key (`paneKey`) and its `handle` are both herdr's `terminal_id`, which survives moving the pane to another workspace. Never store a `pane_id`: the adapter looks the current one up in the snapshot by `terminal_id` for every operation (send, key and close take a side-effect-free `peek()` first: one `api snapshot` that does not touch the poll state or fire `onChange`/`onPoll`, so the session's "sent, not yet observed" record and its poll count are not disturbed). After a full herdr restart the old `terminal_id` is gone and the binding is dropped; `pane_id`s are reused then.
 - The adapter polls `herdr api snapshot` and turns differences between snapshots into status events. Events (`events.subscribe`) are not used: they carry no `completion_seq`.
 - Agent state is `idle`, `working`, `blocked`, `done` or `unknown`, with no timestamps. The adapter maps idle/done to done and unknown to working, and sets `stateStartedAt` to local time whenever the mapped state or `completion_seq` changes (for blocked/working: `state_change_seq`). Viewing a finished agent turns `done` into `idle` without a new `completion_seq`, which must not count as a turn end.
 - `lastAssistantMessage` and `tool` are always null; there is no transcript API.

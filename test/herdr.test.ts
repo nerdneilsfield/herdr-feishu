@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StatusChange, TickEvent } from "../server/contracts.js";
+import type { StatusChange } from "../server/contracts.js";
 import { REJECT_AGENT_RUNNING, REJECT_NO_AGENT, REJECT_PROMPT_CHANGED } from "../server/contracts.js";
 import { createHerdrPort, type ExecResult } from "../server/herdr.js";
 
@@ -58,8 +58,10 @@ function setup(snapshots: ExecResult[], handler: (args: string[]) => ExecResult 
       return handler(args);
     },
   });
-  const ticks: TickEvent[] = [];
-  port.onTick((tick) => ticks.push(tick));
+  // 每个成功的轮询周期一条记录，装着这一周期的变化（onPoll 先于变化事件）；失败的轮询没有记录。
+  const ticks: Array<{ changes: StatusChange[] }> = [];
+  port.onPoll(() => ticks.push({ changes: [] }));
+  port.onChange((change) => ticks.at(-1)?.changes.push(change));
   return { port, calls, ticks };
 }
 
@@ -72,7 +74,7 @@ function promptOf(port: ReturnType<typeof setup>["port"]) {
 }
 const interrupt = { kind: "interrupt" } as const;
 
-function lastChanges(ticks: TickEvent[]): StatusChange[] {
+function lastChanges(ticks: Array<{ changes: StatusChange[] }>): StatusChange[] {
   return ticks.at(-1)?.changes ?? [];
 }
 
@@ -95,6 +97,25 @@ describe("herdr adapter", () => {
 
     await port.getTerminalFresh(ref);
     expect(lastChanges(ticks)).toEqual([]);
+    await port.close();
+  });
+
+  it("a failed poll calls no handler and keeps the baseline; the next good poll reports the difference", async () => {
+    const { port, ticks } = setup([
+      snapshot([agent({ agent_status: "working", state_change_seq: 14 })]),
+      { stdout: "", stderr: "boom", failure: "other" },
+      snapshot([agent({ agent_status: "done", state_change_seq: 16, completion_seq: 16 })]),
+    ]);
+    await port.start();
+    expect(ticks).toHaveLength(1);
+    await expect(port.getTerminalFresh(ref)).rejects.toThrow();
+    expect(port.isReady()).toBe(false);
+    expect(ticks).toHaveLength(1);
+    await port.getTerminalFresh(ref);
+    expect(port.isReady()).toBe(true);
+    expect(ticks).toHaveLength(2);
+    expect(lastChanges(ticks)).toHaveLength(1);
+    expect(lastChanges(ticks)[0]).toMatchObject({ previous: { state: "working" }, next: { state: "done" } });
     await port.close();
   });
 

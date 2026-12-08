@@ -31,8 +31,6 @@ const queuedSchema = z.object({
   id: z.string(),
   text: z.string(),
   at: z.number(),
-  // 旧的状态文件没有这个字段：缺省即可，不算损坏。
-  forAgent: z.boolean().optional(),
 });
 
 const shellJobSchema = z.object({

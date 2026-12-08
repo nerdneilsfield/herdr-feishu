@@ -57,8 +57,8 @@ describe("startup assembly with a restored binding", () => {
     expect(JSON.stringify(t.feishu.sendCard.mock.calls)).not.toContain("选择 workspace");
 
     t.herdr.screen = ["final answer"]; // 回合结束时读画面当最终正文
-    t.herdr.setRow(terminal({ paneKey: PANE, state: "done", stateStartedAt: T0 + 100, lastAssistantMessage: "final answer" }));
-    await vi.waitFor(() => expect(t.feishu.sendText).toHaveBeenCalledExactlyOnceWith("c", "title-tab-1:leaf-1 · 已完成"));
+    t.herdr.setRow(terminal({ paneKey: PANE, state: "done", stateStartedAt: T0 + 100 }));
+    await vi.waitFor(() => expect(t.feishu.sendText).toHaveBeenCalledExactlyOnceWith("c", "title-term_1 · 已完成"));
     expect(JSON.stringify(t.feishu.updateCard.mock.calls.at(-1)?.[1])).toContain("final answer");
     expect(JSON.stringify(t.feishu.updateCard.mock.calls.at(-1)?.[1])).toContain("已完成");
     // 多出来的轮询不会重复提醒。
@@ -82,8 +82,8 @@ describe("startup assembly with a restored binding", () => {
     const shutdown = await startBridge(config, { ...t, shell: fakeShell() });
     shutdowns.push(shutdown);
     expect(events[0]).toBe("channel.start");
-    // startup 事件在执行器里跑：核对（效果）回来才发文字与选择卡。
-    await vi.waitFor(() => expect(events).toEqual(["channel.start", "text", "card"]));
+    expect(events).toEqual(["channel.start", "text", "card"]);
+    expect(t.session()!.currentScope()).toBeNull();
     expect(t.feishu.sendText.mock.calls[0]![1]).toContain("上次绑定的终端已不在");
     expect(JSON.stringify(t.feishu.sendCard.mock.calls[0]![1])).toContain("选择 workspace");
   });
