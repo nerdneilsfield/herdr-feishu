@@ -19,7 +19,7 @@ herdr-feishu reads these environment variables at startup. It can also load them
 | `HERDR_FEISHU_HERDR_CLI` | no | `herdr` (found on `PATH`) | Path of the `herdr` CLI. |
 | `HERDR_FEISHU_STATE_FILE` | no | `~/.herdr-feishu/state.json` | Where the state is saved. Shell job logs go in a `jobs/` directory next to it. |
 
-The herdr session is chosen with herdr's own `HERDR_SESSION=<name>`, which the herdr CLI inherits from the herdr-feishu process. Without it, the default session is used. It is not a herdr-feishu setting.
+herdr-feishu uses every running herdr session; there is nothing to choose. Each herdr call passes `--session <name>` explicitly, so herdr's `HERDR_SESSION` does not matter.
 
 If a required variable is empty or missing, the process logs `herdr-feishu: missing required env: <names>` and exits with status 1. Any other startup failure, including a state file that cannot be read (see [State file](#state-file)), also exits with status 1.
 
@@ -45,7 +45,7 @@ A command must be the whole message. Any other text is a prompt: with a target b
 | `/help` | Shows the help card. |
 | `/sessions` | Sends a new workspace picker. |
 | `/status` | Shows the current target. Without a binding: "当前未绑定终端，请先选择终端。" |
-| `/overview` | Shows the state of herdr, the host and the agents: herdr version and server status, poll health, host name, load, memory, uptime, and every workspace with its agents (plain shell terminals are not counted), those waiting for you listed first. |
+| `/overview` | Shows the state of herdr, the host and the agents: herdr version and the running sessions (for example "0.9.5 · 状态 2 个 session 在跑：a, b", or "没有在跑的 session"), poll health, host name, load, memory, uptime, and every workspace with its agents (plain shell terminals are not counted), those waiting for you listed first. |
 | `/history` | Shows the last 40 lines of the current terminal's screen. |
 | `/history more` | After a `/history`, answers "这次 /history 显示的是终端画面，没有更早的内容。" There is nothing older to page to. |
 | `/behavior` | Shows how messages sent while the agent is busy are handled. `/behavior queue`, `/behavior steer` and `/behavior interrupt` change it. The choice is saved. |
@@ -67,16 +67,19 @@ All cards come from the bot and use Feishu card schema 2.0. Card titles start wi
 
 ### Picking
 
-Picking is two levels, in one card that is edited in place. Older picker, help and history cards keep working: pressing an old picker card makes it the current picker instead of being rejected. Only the key buttons of the "需要处理" card (they expire when the prompt changes) and the `/shell` confirmation card (it expires once replaced or handled, with the toast "这条确认已失效") expire.
+Picking is three levels (session, workspace, terminal), in one card that is edited in place. Older picker, help and history cards keep working: pressing an old picker card makes it the current picker instead of being rejected. Only the key buttons of the "需要处理" card (they expire when the prompt changes) and the `/shell` confirmation card (it expires once replaced or handled, with the toast "这条确认已失效") expire.
 
 | Card | Content | Buttons |
 | --- | --- | --- |
-| "herdr · 选择 workspace" | Five workspaces per page: project, status, terminal count, how many agents are running or waiting, and "当前" for the bound one. | **展开**, **上一页**, **下一页**, **刷新** |
-| "herdr · 选择终端" | The terminals of one workspace, agents and plain shells, with agent kind and state ("运行中", "空闲", "⚠️ 等待处理", "普通终端", "启动中"). | **切换** (the current target shows "当前"; a terminal that is still starting shows "暂不可选"), **新开终端**, **启动 agent**, **返回 workspace**, **刷新** |
+| "herdr · 选择 session" | One row per running herdr session, five per page: workspace count, how many agents are running or waiting, and "当前" for the session of the bound terminal. With no running session: "目前没有在跑的 herdr session。请先在宿主机上启动 herdr。" | **展开**, **上一页**, **下一页**, **刷新** |
+| "herdr · 选择 workspace · <session>" | Five workspaces of that session per page: project, status, terminal count, how many agents are running or waiting, and "当前" for the bound one. An empty session: "这个 session 里没有 workspace。请先在 herdr 里创建。" | **展开**, **上一页**, **下一页**, **返回 session**, **刷新** |
+| "herdr · 选择终端" | The terminals of one workspace, agents and plain shells, with agent kind and state ("运行中", "空闲", "⚠️ 等待处理", "普通终端", "启动中"). | **切换** (the current target shows "当前"; a terminal that is still starting shows "暂不可选"), **新开终端**, **启动 agent**, **返回 workspace** (to the workspace list of that session), **刷新** |
 | "herdr · 启动 agent" | The agent kinds herdr supports whose executable of the same name is on the `PATH` of the herdr-feishu process. | **选择** per agent, **返回 workspace**, **刷新** |
 | "herdr · 当前终端" | Shown after switching and by `/status`: title, agent and state, workspace and directory. | Navigation row |
 
 **新开终端** and **启动 agent** open a new herdr tab in the workspace without taking focus and bind the new terminal at once. **选择** on an agent kind opens the tab, runs `herdr agent start` and binds the agent; there is no further choice. **刷新** keeps you on the level you are on.
+
+Because two sessions can have workspaces with the same name, workspaces are shown as "<session> / <workspace name>" on the "herdr · 当前终端" card, the history card, the overview, the header of the "herdr · 选择终端" card and the short "轮次已结束" / "需要处理" cards.
 
 ### During a turn
 
@@ -193,7 +196,7 @@ It does not hold terminal screens or secrets. Queued messages are stored as you 
 
 The format has a version number, currently 3. A file that is not valid JSON, or has the wrong structure, makes the process exit with `state file is corrupt: <path>`. Move the file away and start again; the binding is lost and the rest is rebuilt. The state file of the old orca-feishu is not read, because the default path differs.
 
-At startup the saved binding is checked against herdr. If the terminal no longer exists, the bot says "上次绑定的终端已不在（herdr 可能重启过）" and sends a picker. After a restart of the herdr server the old terminals are gone and their processes have ended, so the binding is always dropped. Moving a pane to another workspace does not change its `terminal_id`, so the binding survives that.
+At startup the saved binding is checked against herdr. If the terminal no longer exists, the bot says "上次绑定的终端已不在（herdr 可能重启过）" and sends a picker. After a restart of the herdr server the old terminals are gone and their processes have ended, so the binding is always dropped. A binding saved by 0.2.0 or earlier holds ids without a session, so after an upgrade that terminal is not found: the bot says the bound terminal no longer exists and shows the picker, and you pick again. "返回 workspace" on an old picker card from 0.2.0 or earlier goes back to the session list. Moving a pane to another workspace does not change its `terminal_id`, so the binding survives that.
 
 ## Log
 
@@ -201,7 +204,7 @@ The log goes to the process's standard output and error as lines of the form `[h
 
 ## Known limits
 
-- One herdr server (one herdr session), one bot, one user, private chat only.
+- One bot, one user, private chat only.
 - Text and rich-text messages only.
 - Only terminal mode exists. There is no structured chat view: no transcript, no tool display, and no assistant text. The reply card shows the screen, and the final card shows the last 20 screen lines (cut at 12,000 characters), which include the agent CLI's own interface. `/history` shows only the last 40 screen lines.
 - herdr does not expose the request behind a permission prompt and has no approve or deny call, so the screen and key buttons stand in. Ctrl-C is not offered. Some dialogs ignore some keys: claude's folder trust dialog ignores the digit keys, so use **↑**, **↓** and **Enter**.

@@ -31,7 +31,7 @@ The full list is under [Known limits](docs/en/reference.md#known-limits).
 - Node.js 22 or later, and npm.
 - A Feishu or Lark account that can create a custom (self-built) app.
 
-herdr-feishu uses the default herdr session. To use another one, set herdr's own `HERDR_SESSION=<name>` in the environment of herdr-feishu; the herdr CLI inherits it.
+herdr-feishu works with every running herdr session on the machine, not one. It lists them with `herdr session list --json` on each poll and passes `--session <name>` to every herdr call, so herdr's `HERDR_SESSION` variable does not matter to it. Stopped sessions are not shown.
 
 ## Shortest path to a running bot
 
@@ -52,7 +52,7 @@ herdr-feishu uses the default herdr session. To use another one, set herdr's own
    ```
 
 4. With the process running, subscribe to the long-connection events and the card callback in the developer console, and publish the app version. See [Setup](docs/en/setup.md#5-turn-on-the-long-connection-and-subscribe).
-5. Open a private chat with the bot in Feishu/Lark and send any text. The bot answers with a card titled "herdr · 选择 workspace".
+5. Open a private chat with the bot in Feishu/Lark and send any text. The bot answers with a card titled "herdr · 选择 session".
 
 ## Documentation
 

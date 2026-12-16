@@ -31,7 +31,7 @@ herdr-feishu 是一个独立的 Node 进程。它和 [herdr](https://herdr.dev) 
 - Node.js 22 或更高版本，以及 npm。
 - 一个能创建企业自建应用的飞书或 Lark 账号。
 
-herdr-feishu 使用 herdr 的默认会话。要用别的会话，在 herdr-feishu 的环境里设 herdr 自己的 `HERDR_SESSION=<名字>`，herdr CLI 会继承它。
+herdr-feishu 同时连这台机器上所有在跑的 herdr session，而不是只连一个。每次轮询它都用 `herdr session list --json` 列出 session，并给每条 herdr 命令显式加 `--session <名字>`，所以 herdr 的 `HERDR_SESSION` 变量对它没有影响。已停止的 session 不显示。
 
 ## 最短安装路径
 
@@ -52,7 +52,7 @@ herdr-feishu 使用 herdr 的默认会话。要用别的会话，在 herdr-feish
    ```
 
 4. 进程运行后，在开发者后台订阅长连接事件和卡片回调，并发布应用版本。步骤见[安装与部署](./setup.md#5-打开长连接并订阅)。
-5. 在飞书/Lark 里和机器人私聊，发任意文字。机器人回复标题为“herdr · 选择 workspace”的卡片。
+5. 在飞书/Lark 里和机器人私聊，发任意文字。机器人回复标题为“herdr · 选择 session”的卡片。
 
 ## 文档
 

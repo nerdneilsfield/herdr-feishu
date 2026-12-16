@@ -240,11 +240,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   }
 
-  /** 选择卡画在哪张卡上，这张卡就成为当前选择卡；pickerWorkspaceId 记它停在哪一层。 */
-  async function rememberPicker(messageId: string, workspaceId: string | null): Promise<void> {
+  /** 选择卡画在哪张卡上，这张卡就成为当前选择卡。它停在哪一层由卡上按钮自己带着。 */
+  async function rememberPicker(messageId: string): Promise<void> {
     const binding = state.binding;
     if (!binding) return;
-    state.binding = { ...binding, pickerMessageId: messageId, pickerWorkspaceId: workspaceId };
+    state.binding = { ...binding, pickerMessageId: messageId };
     try {
       await enqueueSave();
     } catch (err) {
@@ -252,18 +252,24 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   }
 
+  /** 第一层：herdr session 列表。 */
+  function herdrSessionCard(page: number, rev: number): FeishuCard {
+    const connected = herdr.isReady();
+    const boundId = state.binding?.target?.worktreeId;
+    return cards.herdrSessionPicker({
+      sessions: connected ? herdr.listSessions() : [],
+      workspaces: connected ? herdr.listWorkspaces() : [],
+      page,
+      pickerRevision: rev,
+      currentSession: boundId ? herdr.listWorkspaces().find((w) => w.id === boundId)?.session ?? null : null,
+      connected,
+    });
+  }
+
   // 发出新的选择卡：revision +1，记录新 pickerMessageId。本条触发文本不转发。
   async function sendPicker(chatId: string, page = 0): Promise<void> {
     const nextRev = (state.binding?.pickerRevision ?? 0) + 1;
-    const connected = herdr.isReady();
-    const card = cards.workspacePicker({
-      workspaces: connected ? herdr.listWorkspaces() : [],
-      page,
-      pickerRevision: nextRev,
-      currentWorktreeId: state.binding?.target?.worktreeId ?? null,
-      connected,
-      truncated: herdr.truncated(),
-    });
+    const card = herdrSessionCard(page, nextRev);
     let messageId: string;
     try {
       messageId = await feishu.sendCard(chatId, card);
@@ -279,7 +285,6 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       bindingRevision: state.binding?.bindingRevision ?? 0,
       pickerMessageId: messageId,
       pickerRevision: nextRev,
-      pickerWorkspaceId: null,
     };
     try {
       await enqueueSave();
@@ -288,22 +293,33 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   }
 
-  /** 第一层：把点的那张卡画成 workspace 列表（返回、刷新、翻页）。 */
-  async function paintWorkspacePicker(chatId: string, messageId: string, page: number, rev: number): Promise<void> {
+  /** 第一层：把点的那张卡画成 herdr session 列表（返回、刷新、翻页）。 */
+  async function paintHerdrSessionPicker(chatId: string, messageId: string, page: number, rev: number): Promise<void> {
+    const painted = await paintCard(chatId, messageId, herdrSessionCard(page, rev), "刷新失败：卡片更新失败");
+    if (painted) await rememberPicker(messageId);
+  }
+
+  /** 第二层：把点的那张卡画成某个 session 里的 workspace 列表。session 已经不在跑了就回到 session 列表。 */
+  async function paintWorkspacePicker(chatId: string, messageId: string, session: string, page: number, rev: number): Promise<void> {
     const connected = herdr.isReady();
+    if (connected && !herdr.listSessions().includes(session)) {
+      await paintHerdrSessionPicker(chatId, messageId, 0, rev);
+      return;
+    }
     const painted = await paintCard(chatId, messageId, cards.workspacePicker({
-      workspaces: connected ? herdr.listWorkspaces() : [],
+      session,
+      workspaces: connected ? herdr.listWorkspaces().filter((w) => w.session === session) : [],
       page,
       pickerRevision: rev,
       currentWorktreeId: state.binding?.target?.worktreeId ?? null,
       connected,
       truncated: herdr.truncated(),
     }), "刷新失败：卡片更新失败");
-    if (painted) await rememberPicker(messageId, null);
+    if (painted) await rememberPicker(messageId);
   }
 
   /**
-   * 第二层：把点的那张卡画成某个 workspace 下的终端列表。要读一次终端列表，
+   * 第三层：把点的那张卡画成某个 workspace 下的终端列表。要读一次终端列表，
    * 所以在后台跑，不在 3 秒的卡片回调里等它。
    */
   async function paintSessionPicker(chatId: string, workspaceId: string, messageId: string, rev: number): Promise<void> {
@@ -328,7 +344,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       connected: true,
       truncated: herdr.truncated(),
     }), "刷新失败：卡片更新失败");
-    if (painted) await rememberPicker(messageId, workspaceId);
+    if (painted) await rememberPicker(messageId);
   }
 
   async function sendNavigationCard(chatId: string, card: FeishuCard): Promise<void> {
@@ -1189,7 +1205,6 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       bindingRevision: (binding?.bindingRevision ?? 0) + 1,
       pickerMessageId: pickerMessageId ?? binding?.pickerMessageId ?? null,
       pickerRevision: pickerMessageId ? (binding?.pickerRevision ?? 0) + 1 : binding?.pickerRevision ?? 0,
-      pickerWorkspaceId: binding?.pickerWorkspaceId ?? null,
     };
     liveReplies.bind(currentScope());
   }
@@ -1321,7 +1336,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       (async () => {
         let agents: Array<{ id: string; name: string }>;
         try {
-          agents = await herdr.listInstalledAgents();
+          agents = await herdr.listInstalledAgents(action.worktreeId);
         } catch (err) {
           logErr("listInstalledAgents", err);
           await safeSendText(chatId, "读不到已安装的 agent CLI，请稍后再试。");
@@ -1451,18 +1466,22 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   }
 
   /** 选择卡上的刷新与翻页：留在点的那张卡上，也留在它当前那一层。 */
-  async function handlePickerRefresh(evt: IncomingCardAction, rev: number, page: number, workspaceId: string | undefined): Promise<CardResponse> {
+  async function handlePickerRefresh(
+    evt: IncomingCardAction, rev: number, page: number, level: { workspaceId?: string; session?: string },
+  ): Promise<CardResponse> {
     if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
     // 列表查询和卡片更新都是网络调用。卡片回调必须在 3 秒内返回，所以耗时工作放后台。
     const chatId = state.binding?.chatId ?? evt.chatId;
     runBackground(
-      // 刷新留在用户当前那一层：卡上带着 workspaceId 就按它，在终端列表里点刷新不该被弹回 workspace 列表。
+      // 刷新留在卡上按钮带着的那一层；那一层已经没了就往上退一层。
       (async () => {
-        const openWorkspaceId = workspaceId ?? state.binding?.pickerWorkspaceId ?? null;
-        if (herdr.isReady() && openWorkspaceId && herdr.listWorkspaces().some((w) => w.id === openWorkspaceId)) {
-          await paintSessionPicker(chatId, openWorkspaceId, evt.messageId, rev);
+        const { workspaceId, session } = level;
+        if (herdr.isReady() && workspaceId && herdr.listWorkspaces().some((w) => w.id === workspaceId)) {
+          await paintSessionPicker(chatId, workspaceId, evt.messageId, rev);
+        } else if (session) {
+          await paintWorkspacePicker(chatId, evt.messageId, session, page, rev);
         } else {
-          await paintWorkspacePicker(chatId, evt.messageId, page, rev);
+          await paintHerdrSessionPicker(chatId, evt.messageId, page, rev);
         }
       })(),
       "refresh_picker",
@@ -1535,6 +1554,16 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       case "history_page":
         runBackground(sendHistory(evt.chatId, !action.latest), "history_page");
         return toast("loading", "正在读取历史…");
+      case "select_session": {
+        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
+        runBackground(paintWorkspacePicker(evt.chatId, evt.messageId, action.session, 0, action.pickerRevision), "select_session");
+        return toast("loading", "正在打开…");
+      }
+      case "back_sessions": {
+        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
+        runBackground(paintHerdrSessionPicker(evt.chatId, evt.messageId, 0, action.pickerRevision), "back_sessions");
+        return toast("loading", "正在返回…");
+      }
       case "select_workspace": {
         if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
         runBackground(paintSessionPicker(evt.chatId, action.workspaceId, evt.messageId, action.pickerRevision), "select_workspace");
@@ -1542,7 +1571,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       case "back_workspaces": {
         if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
-        runBackground(paintWorkspacePicker(evt.chatId, evt.messageId, 0, action.pickerRevision), "back_workspaces");
+        runBackground(
+          action.session
+            ? paintWorkspacePicker(evt.chatId, evt.messageId, action.session, 0, action.pickerRevision)
+            : paintHerdrSessionPicker(evt.chatId, evt.messageId, 0, action.pickerRevision),
+          "back_workspaces",
+        );
         return toast("loading", "正在返回…");
       }
       case "select_terminal":
@@ -1573,9 +1607,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       case "shell_cancel":
         return handleShellConfirm(evt, action.id, false);
       case "refresh_agents":
-        return handlePickerRefresh(evt, action.pickerRevision, 0, action.workspaceId);
+        return handlePickerRefresh(evt, action.pickerRevision, 0, action);
       case "page_agents":
-        return handlePickerRefresh(evt, action.pickerRevision, action.page, undefined);
+        return handlePickerRefresh(evt, action.pickerRevision, action.page, { session: action.session });
     }
   }
 

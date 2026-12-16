@@ -179,13 +179,18 @@ function messageElements(messages: HistoryMessage[]): Array<Record<string, unkno
   });
 }
 
+/** workspace 的显示名带上 herdr session：不同 session 里的 workspace 可以同名。 */
+function wsName(w: Pick<WorkspaceSummary, "name" | "session">): string {
+  return w.session ? `${oneLine(w.session)} / ${oneLine(w.name)}` : oneLine(w.name);
+}
+
 /** 总览里的一行 agent：标题、种类、状态，必要时带上所属 workspace。 */
 function agentLine(workspace: WorkspaceSummary, agent: TerminalSummary, currentPaneKey: string | null, withWorkspace: boolean): string {
   const marks = [
     oneLine(agent.agent ?? "agent"),
     STATE_TEXT[agent.state ?? "done"],
     agent.paneKey === currentPaneKey ? "**当前**" : null,
-    withWorkspace ? oneLine(workspace.name) : null,
+    withWorkspace ? wsName(workspace) : null,
   ].filter(Boolean).join(" · ");
   return `**${displayTitle(agent.title, agent.agent ?? "agent", OVERVIEW_TITLE_LIMIT)}** · ${marks}`;
 }
@@ -249,7 +254,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       };
     },
     history({ terminal, workspace, messages, hasOlder, screen }) {
-      const where = workspace ? ` · ${oneLine(workspace.name)}` : "";
+      const where = workspace ? ` · ${wsName(workspace)}` : "";
       const elements: Array<Record<string, unknown>> = [md(`**${displayTitle(terminal.title, "当前终端")}**\n${terminalMeta(terminal)}${where}`)];
       if (screen !== null) {
         elements.push(md("读不到对话记录，下面是终端画面的尾部。"));
@@ -318,7 +323,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       for (const w of workspaces) {
         const rest = w.agents.filter((a) => !needsUser(a.state));
         const meta = [oneLine(w.projectName), oneLine(w.status), w.id === boundWorktreeId ? "**当前**" : null].filter(Boolean).join(" · ");
-        elements.push(md(`**${oneLine(w.name)}** · ${meta}`));
+        elements.push(md(`**${wsName(w)}** · ${meta}`));
         for (const a of rest) elements.push(md(agentLine(w, a, currentPaneKey, false)));
       }
       if (workspaces.length === 0) elements.push(md("目前没有 workspace。"));
@@ -384,15 +389,60 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       };
     },
 
+    herdrSessionPicker(input) {
+      const { sessions, workspaces, page, pickerRevision, currentSession, connected } = input;
+      const totalPages = Math.max(1, Math.ceil(sessions.length / PAGE_SIZE));
+      const safePage = Math.min(Math.max(0, page), totalPages - 1);
+      const items = sessions.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
+
+      const elements: Array<Record<string, unknown>> = [];
+      if (!connected) elements.push(md("⚠️ herdr 未连接，操作不可用"));
+      else if (sessions.length === 0) elements.push(md("目前没有在跑的 herdr session。请先在宿主机上启动 herdr。"));
+
+      for (const name of items) {
+        const own = workspaces.filter((w) => w.session === name);
+        const agents = own.flatMap((w) => w.agents);
+        const running = agents.filter((a) => a.state === "working").length;
+        const pending = agents.filter((a) => needsUser(a.state)).length;
+        const meta = [
+          `${own.length} 个 workspace`,
+          running > 0 ? `${running} 运行中` : null,
+          pending > 0 ? `⚠️ ${pending} 待处理` : null,
+          name === currentSession ? "**当前**" : null,
+        ].filter(Boolean).join(" · ");
+        elements.push(splitRow(
+          md(`**${oneLine(name)}**\n${meta}`),
+          button("展开", { action: "select_session", session: name, pickerRevision }, "primary"),
+        ));
+      }
+
+      const pager: Array<Record<string, unknown>> = [];
+      if (safePage > 0) pager.push(button("上一页", { action: "page_agents", page: safePage - 1, pickerRevision }));
+      if (safePage < totalPages - 1) pager.push(button("下一页", { action: "page_agents", page: safePage + 1, pickerRevision }));
+      pager.push(button("刷新", { action: "refresh_agents", pickerRevision }));
+      if (totalPages > 1) elements.push(md(`第 ${safePage + 1}/${totalPages} 页`));
+      elements.push(...actionRows(pager));
+      elements.push(...navigation("sessions"));
+
+      return {
+        schema: SCHEMA,
+        header: {
+          title: { tag: "plain_text", content: "herdr · 选择 session" },
+          template: connected ? "grey" : "orange",
+        },
+        body: { elements },
+      };
+    },
+
     workspacePicker(input) {
-      const { workspaces, page, pickerRevision, currentWorktreeId, connected, truncated } = input;
+      const { session, workspaces, page, pickerRevision, currentWorktreeId, connected, truncated } = input;
       const totalPages = Math.max(1, Math.ceil(workspaces.length / PAGE_SIZE));
       const safePage = Math.min(Math.max(0, page), totalPages - 1);
       const items = workspaces.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
 
       const elements: Array<Record<string, unknown>> = [];
       if (!connected) elements.push(md("⚠️ herdr 未连接，操作不可用"));
-      else if (workspaces.length === 0) elements.push(md("目前没有 workspace。请先在 herdr 里创建。"));
+      else if (workspaces.length === 0) elements.push(md("这个 session 里没有 workspace。请先在 herdr 里创建。"));
 
       for (const w of items) {
         const running = w.agents.filter((a) => a.state === "working").length;
@@ -413,18 +463,19 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       }
 
       const pager: Array<Record<string, unknown>> = [];
-      if (safePage > 0) pager.push(button("上一页", { action: "page_agents", page: safePage - 1, pickerRevision }));
-      if (safePage < totalPages - 1) pager.push(button("下一页", { action: "page_agents", page: safePage + 1, pickerRevision }));
-      pager.push(button("刷新", { action: "refresh_agents", pickerRevision }));
+      if (safePage > 0) pager.push(button("上一页", { action: "page_agents", page: safePage - 1, pickerRevision, session }));
+      if (safePage < totalPages - 1) pager.push(button("下一页", { action: "page_agents", page: safePage + 1, pickerRevision, session }));
+      pager.push(button("返回 session", { action: "back_sessions", pickerRevision }));
+      pager.push(button("刷新", { action: "refresh_agents", pickerRevision, session }));
       if (totalPages > 1) elements.push(md(`第 ${safePage + 1}/${totalPages} 页`));
-      if (pager.length > 0) elements.push(...actionRows(pager));
+      elements.push(...actionRows(pager));
       elements.push(...navigation("sessions"));
       if (truncated) elements.push(md("⚠️ 列表不全：还有 workspace 没有列出。"));
 
       return {
         schema: SCHEMA,
         header: {
-          title: { tag: "plain_text", content: "herdr · 选择 workspace" },
+          title: { tag: "plain_text", content: `herdr · 选择 workspace · ${oneLine(session)}` },
           template: connected ? "grey" : "orange",
         },
         body: { elements },
@@ -434,7 +485,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
     sessionPicker(input) {
       const { workspace, terminals, pickerRevision, currentPaneKey, connected, truncated } = input;
       const elements: Array<Record<string, unknown>> = [
-        md(`**${oneLine(workspace.name)}**${workspace.projectName ? ` · ${oneLine(workspace.projectName)}` : ""}\n${terminals.length} 个终端`),
+        md(`**${wsName(workspace)}**${workspace.projectName ? ` · ${oneLine(workspace.projectName)}` : ""}\n${terminals.length} 个终端`),
       ];
       if (terminals.length === 0) {
         elements.push(md("这个 workspace 下还没有终端。"));
@@ -454,8 +505,8 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         button("启动 agent", { action: "launch_agent", worktreeId: workspace.id, pickerRevision }),
       ]));
       elements.push(...actionRows([
-        button("返回 workspace", { action: "back_workspaces", pickerRevision }),
-        button("刷新", { action: "refresh_agents", pickerRevision, workspaceId: workspace.id }),
+        button("返回 workspace", { action: "back_workspaces", pickerRevision, session: workspace.session }),
+        button("刷新", { action: "refresh_agents", pickerRevision, workspaceId: workspace.id, session: workspace.session }),
       ]));
       elements.push(...navigation("sessions"));
       if (truncated) elements.push(md("⚠️ 列表不全：还有 workspace 没有列出。"));
@@ -482,8 +533,8 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         ));
       }
       elements.push(...actionRows([
-        button("返回 workspace", { action: "back_workspaces", pickerRevision }),
-        button("刷新", { action: "refresh_agents", pickerRevision, workspaceId: workspace.id }),
+        button("返回 workspace", { action: "back_workspaces", pickerRevision, session: workspace.session }),
+        button("刷新", { action: "refresh_agents", pickerRevision, workspaceId: workspace.id, session: workspace.session }),
       ]));
       elements.push(...navigation("sessions"));
       return {
@@ -505,7 +556,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
             md([
               `**${displayTitle(terminal.title, "当前终端")}**`,
               terminalMeta(terminal),
-              workspace ? `workspace：${oneLine(workspace.name)} · \`${oneLine(workspace.directory)}\`` : null,
+              workspace ? `workspace：${wsName(workspace)} · \`${oneLine(workspace.directory)}\`` : null,
             ].filter(Boolean).join("\n")),
             md("后续消息将发送到此终端。"),
             ...navigation("status"),
@@ -548,7 +599,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         },
         body: {
           elements: [
-            md(`**${oneLine(workspace.name)} · ${displayTitle(terminal.title, "终端")}**\n${terminalMeta(terminal)}\n${ended ? "轮次已结束。" : "终端在等人操作。"}`),
+            md(`**${wsName(workspace)} · ${displayTitle(terminal.title, "终端")}**\n${terminalMeta(terminal)}\n${ended ? "轮次已结束。" : "终端在等人操作。"}`),
             // paneKey 放在 worktreeId 前面：SDK 按 value 前 128 个字符区分按钮。
             ...actionRows([button("切到这个终端", { action: "switch_terminal", paneKey: terminal.paneKey, worktreeId: workspace.id }, "primary")]),
           ],

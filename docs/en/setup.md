@@ -10,12 +10,12 @@ Feishu and Lark are one product under two names, Feishu in China and Lark elsewh
 
 ## Before you begin
 
-- herdr is installed on the machine that will run herdr-feishu, and its server is running there: `herdr server` (headless), or a normal `herdr` session that keeps running after you detach. If `herdr status server --json` reports a running server, the CLI and the server work. Tested with herdr 0.9.5.
+- herdr is installed on the machine that will run herdr-feishu, and its server is running there: `herdr server` (headless), or a normal `herdr` session that keeps running after you detach. If `herdr session list` shows a session with `running: true`, the CLI and the server work. Tested with herdr 0.9.5.
 - `herdr` is on the `PATH` of the process that runs herdr-feishu, or you set `HERDR_FEISHU_HERDR_CLI` to its path.
 - Node.js 22 or later and npm are installed on that machine.
 - You have a Feishu/Lark account that can create a custom (self-built) app. If your organization reviews app releases, an administrator has to approve the version you publish in step 6.
 
-herdr-feishu works with one herdr session. It uses the default session; to use a named one, set herdr's own `HERDR_SESSION=<name>` in the environment of herdr-feishu. The herdr CLI inherits it.
+herdr-feishu works with every running herdr session. On each poll it runs `herdr session list --json` and reads `herdr --session <name> api snapshot` for each session that is running. Every herdr call passes `--session <name>`, so `HERDR_SESSION` is not needed and does not matter. Stopped sessions are not shown.
 
 ## 1. Create the app
 
@@ -79,7 +79,6 @@ Set these only if they apply:
 
 - Lark: `HERDR_FEISHU_DOMAIN=lark`. Without it the bot connects to Feishu.
 - `herdr` is not on the `PATH`: `HERDR_FEISHU_HERDR_CLI=<path>`.
-- You use a named herdr session: `HERDR_SESSION=<name>` (herdr's own variable, not a herdr-feishu one).
 - You want the state file elsewhere: `HERDR_FEISHU_STATE_FILE=<path>`.
 
 [Reference](./reference.md#environment-variables) describes each variable. Start it in the foreground:
@@ -110,8 +109,8 @@ Permission, event and callback changes take effect only after you publish a new 
 ## 7. First conversation
 
 1. In Feishu/Lark, open a private chat with your bot and send any text. This message is not forwarded anywhere.
-2. A card titled "herdr · 选择 workspace" lists the workspaces of the herdr server, five per page.
-3. Press **展开** on a workspace. The card now lists its terminals. Press **切换** on one. The card becomes "herdr · 当前终端".
+2. A card titled "herdr · 选择 session" lists the running herdr sessions, five per page.
+3. Press **展开** on a session, then **展开** on a workspace. The card now lists its terminals. Press **切换** on one. The card becomes "herdr · 当前终端".
 4. Send a text message. The bot answers "herdr 已受理（非任务完成），进展将在回复卡显示。" and the text appears in that terminal.
 5. The reply card follows the turn. When the turn ends, the bot sends "`<title>` · 已完成" and the reply card shows the last lines of the terminal screen.
 
@@ -153,7 +152,7 @@ RestartSec=5
 WantedBy=default.target
 ```
 
-`ExecStart` needs the absolute path of the globally installed `herdr-feishu`. Find it with `command -v herdr-feishu`. If Node comes from a version manager, the path differs with the manager and the Node version. `%h` is your home directory. A systemd unit does not read your shell profile, so the unit needs a `PATH` line that contains the directory of `herdr` (and of `node`, if it comes from a version manager). The list of agents you can start from chat is also built from this `PATH`: an agent kind appears only if an executable of the same name is on it. If you use a named herdr session, add `Environment=HERDR_SESSION=<name>` to the unit. The `PATH` advice is an inference; it has not been tested here.
+`ExecStart` needs the absolute path of the globally installed `herdr-feishu`. Find it with `command -v herdr-feishu`. If Node comes from a version manager, the path differs with the manager and the Node version. `%h` is your home directory. A systemd unit does not read your shell profile, so the unit needs a `PATH` line that contains the directory of `herdr` (and of `node`, if it comes from a version manager). The list of agents you can start from chat is also built from this `PATH`: an agent kind appears only if an executable of the same name is on it. The `PATH` advice is an inference; it has not been tested here.
 
 Start and watch it:
 

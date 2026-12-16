@@ -6,10 +6,11 @@ Find the cause and the fix by symptom. Start with the log: `journalctl --user -u
 
 The log does not contain the App Secret or the text of your prompts. Error lines do include the message of the underlying library error, so read a log before sharing it.
 
-To check the herdr side, run this as the user that runs herdr-feishu, with the same `HERDR_SESSION` if you use one:
+To check the herdr side, run this as the user that runs herdr-feishu:
 
 ```bash
-herdr status server --json
+herdr session list
+herdr --session <name> status server --json
 ```
 
 If `HERDR_FEISHU_HERDR_CLI` points elsewhere, use that path.
@@ -53,11 +54,11 @@ When the button does show a message, look it up:
 
 **Symptom.** The picker says "⚠️ herdr 未连接，操作不可用", or the bot answers "herdr 未连接，消息未发送", "herdr 未连接，关不了终端。" or similar.
 
-**Cause.** herdr-feishu reads the state of herdr every 2 seconds with `herdr api snapshot`, and the last read failed. Typical reasons: the herdr server is not running (herdr reports `server_not_running`), the path in `HERDR_FEISHU_HERDR_CLI` or the `PATH` of the process does not contain `herdr`, or herdr-feishu talks to a different herdr session than the one you use (`HERDR_SESSION`).
+**Cause.** herdr-feishu reads the state of herdr every 2 seconds: `herdr session list --json`, then `herdr --session <name> api snapshot` for each running session. The last read failed; if one running session's snapshot fails, the whole poll counts as failed. Typical reasons: the herdr server is not running (herdr reports `server_not_running`), the path in `HERDR_FEISHU_HERDR_CLI` or the `PATH` of the process does not contain `herdr`. A session that is stopped is not shown, and with no running session the picker says so.
 
 **How to check.**
 
-1. Run `herdr status server --json` as the user that runs herdr-feishu, with the same `HERDR_SESSION`. If it reports a running server, the CLI and the server work.
+1. Run `herdr session list` as the user that runs herdr-feishu, then `herdr --session <name> status server --json` for each session shown as running. If it reports a running server, the CLI and the server work.
 2. If the command is not found, set `HERDR_FEISHU_HERDR_CLI` to the right path, or fix the `PATH` of the unit.
 3. The log line `herdr.poll.failed` marks the moment the state went from healthy to failing. It is logged once.
 

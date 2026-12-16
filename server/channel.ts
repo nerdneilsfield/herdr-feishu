@@ -32,6 +32,8 @@ const FAILED_RESPONSE: CardResponse = {
 const cardActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("navigate"), destination: z.enum(["sessions", "status", "overview", "history", "help", "commands"]) }),
   z.object({ action: z.literal("history_page"), latest: z.boolean() }),
+  z.object({ action: z.literal("select_session"), session: z.string().min(1), pickerRevision: z.number().int() }),
+  z.object({ action: z.literal("back_sessions"), pickerRevision: z.number().int() }),
   z.object({
     action: z.literal("select_workspace"),
     workspaceId: z.string().min(1),
@@ -40,6 +42,7 @@ const cardActionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("back_workspaces"),
     pickerRevision: z.number().int(),
+    session: z.string().min(1).optional(),
   }),
   z.object({
     action: z.literal("select_terminal"),
@@ -47,11 +50,17 @@ const cardActionSchema = z.discriminatedUnion("action", [
     paneKey: z.string().min(1),
     pickerRevision: z.number().int(),
   }),
-  z.object({ action: z.literal("refresh_agents"), pickerRevision: z.number().int(), workspaceId: z.string().min(1).optional() }),
+  z.object({
+    action: z.literal("refresh_agents"),
+    pickerRevision: z.number().int(),
+    workspaceId: z.string().min(1).optional(),
+    session: z.string().min(1).optional(),
+  }),
   z.object({
     action: z.literal("page_agents"),
     page: z.number().int(),
     pickerRevision: z.number().int(),
+    session: z.string().min(1).optional(),
   }),
   z.object({ action: z.literal("shell_confirm"), id: z.string().min(1) }),
   z.object({ action: z.literal("shell_cancel"), id: z.string().min(1) }),

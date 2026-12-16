@@ -46,7 +46,7 @@ describe("registerNotifications: 未绑定终端", () => {
     t.herdr.setRow(other("done", 100));
     await flush();
     expect(t.feishu.sendCard).toHaveBeenCalledWith("chat-1", {
-      kind: "terminalEvent", workspace: { id: WORKTREE, name: "api" }, terminal: other("done", 100), ended: true,
+      kind: "terminalEvent", workspace: { id: WORKTREE, name: "api", session: "s" }, terminal: other("done", 100), ended: true,
     });
     t.herdr.emit({ key: OTHER, previous: other("working", 0), next: other("done", 100), worktreeId: WORKTREE });
     await flush();

@@ -8,17 +8,20 @@
 
 herdr-feishu 里有两个概念会反复出现。**目标**是当前聊天绑定的那一个终端，你发的普通文字都发给它。终端就是 herdr 的一个 pane：可以是 claude、codex 这样的 agent，也可以是普通 shell。**回复卡**是每一轮对话维护的一张卡片，agent 工作时持续更新。
 
-## 选择 workspace 和终端
+## 选择 session、workspace 和终端
 
-给机器人发 `/sessions`，或在没有绑定目标时发任意文字，机器人回复标题为“herdr · 选择 workspace”的卡片。
+给机器人发 `/sessions`，或在没有绑定目标时发任意文字，机器人回复标题为“herdr · 选择 session”的卡片。
 
-1. 卡片每页列五个 workspace，显示项目、状态、终端数，以及有多少个 agent 在运行或等你处理。用 **上一页**、**下一页** 翻页，**刷新** 重新读取。
-2. 点某个 workspace 的 **展开**，卡片变成“herdr · 选择终端”，列出这个 workspace 下的终端，agent 和普通 shell 都在里面。
-3. 点某一项的 **切换**。卡片变成“herdr · 当前终端”，之后你发的文字就进入这个终端。
+1. 卡片每页列五个在跑的 herdr session，显示 workspace 数、有多少个 agent 在运行或等你处理，当前绑定终端所在的 session 标“当前”。用 **上一页**、**下一页** 翻页，**刷新** 重新读取。没有在跑的 session 时机器人回复“目前没有在跑的 herdr session。请先在宿主机上启动 herdr。”。
+2. 点某个 session 的 **展开**，卡片变成“herdr · 选择 workspace · <session>”，每页列五个 workspace，显示项目、状态、终端数，以及有多少个 agent 在运行或等你处理。**返回 session** 回到 session 列表。session 里没有 workspace 时显示“这个 session 里没有 workspace。请先在 herdr 里创建。”。
+3. 点某个 workspace 的 **展开**，卡片变成“herdr · 选择终端”，列出这个 workspace 下的终端，agent 和普通 shell 都在里面。
+4. 点某一项的 **切换**。卡片变成“herdr · 当前终端”，之后你发的文字就进入这个终端。
 
-在第二层卡上点 **刷新** 会停留在这一层，点 **返回 workspace** 回到列表。当前目标那一行显示“当前”，不再有按钮。
+在终端卡上点 **刷新** 会停留在这一层，点 **返回 workspace** 回到这个 session 的 workspace 列表。当前目标那一行显示“当前”，不再有按钮。
 
 发 `/status` 可以随时看当前目标：标题、agent 和状态、所在 workspace 和目录。没有绑定时机器人回复“当前未绑定终端，请先选择终端。”。
+
+状态卡、历史卡和总览里，workspace 显示成“<session> / <workspace 名>”，因为两个 session 里可以有同名的 workspace。
 
 绑定跟着终端走，不跟着它在 herdr 里的位置走：在 herdr 里把 pane 移到别的 workspace，绑定仍然有效。
 

@@ -35,7 +35,7 @@ export function terminal(over: Partial<TerminalSummary> & { paneKey: string }): 
 }
 
 export function workspace(agents: TerminalSummary[], over: Partial<WorkspaceSummary> = {}): WorkspaceSummary {
-  return { id: WORKTREE, name: "master", projectName: "proj", repoId: "r1", directory: "/tmp/proj", status: "idle", terminalCount: agents.length, agents, ...over };
+  return { id: WORKTREE, session: "s", name: "master", projectName: "proj", repoId: "r1", directory: "/tmp/proj", status: "idle", terminalCount: agents.length, agents, ...over };
 }
 
 export const HOST = {
@@ -183,7 +183,10 @@ export class FakeHerdr implements HerdrPort {
     this.terminals.set(ref.worktreeId, [...existing, terminal({ paneKey: ref.paneKey, handle: ref.handle, title, agent: null, state: null, stateStartedAt: null })]);
   }
 
-  async listInstalledAgents(): Promise<Array<{ id: string; name: string }>> {
+  listSessions(): string[] {
+    return [...new Set(this.workspaces.map((w) => w.session))];
+  }
+  async listInstalledAgents(_worktreeId: string): Promise<Array<{ id: string; name: string }>> {
     return this.installedAgents;
   }
   async createTerminal(worktreeId: string): Promise<TerminalRef> {

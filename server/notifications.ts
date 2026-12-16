@@ -20,7 +20,7 @@ export function registerNotifications(herdr: HerdrPort, deps: NotificationDeps):
     void (async () => {
       if (!(await session.markNotified(`${change.key}:${ended ? "done" : next.state}:${next.stateStartedAt}`))) return;
       const known = herdr.listWorkspaces().find((w) => w.id === change.worktreeId);
-      const workspace = { id: change.worktreeId, name: known?.name ?? change.worktreeId };
+      const workspace = { id: change.worktreeId, name: known?.name ?? change.worktreeId, session: known?.session ?? "" };
       await deps.feishu.sendCard(chatId, deps.cards.terminalEvent({ workspace, terminal: next, ended }));
     })().catch((err) => logError("notifications.unbound.failed", err));
   }

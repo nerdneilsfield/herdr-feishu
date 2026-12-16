@@ -184,8 +184,8 @@ herdr-feishu 自己建立 WebSocket 长连接来接收消息和卡片点击。�
 ## 6. 第一次对话
 
 1. 在飞书里搜索你的应用名称，打开和机器人的私聊，发任意文字，例如“你好”。这条文字不会转发给 agent。
-2. 机器人回复标题为“herdr · 选择 workspace”的卡片。如果写着“目前没有 workspace”，回第 1 步建一个 workspace，再发 `/sessions`。
-3. 点要用的 workspace 后面的**展开**，卡片变成“herdr · 选择终端”。
+2. 机器人回复标题为“herdr · 选择 session”的卡片。如果写着“目前没有在跑的 herdr session”，在宿主机上启动 herdr。如果你的 session 的 workspace 卡写着“这个 session 里没有 workspace”，回第 1 步建一个 workspace，再发 `/sessions`。
+3. 点你的 session 后面的**展开**，再点要用的 workspace 后面的**展开**，卡片变成“herdr · 选择终端”。
 4. 如果列表里已有运行着 claude 或 codex 的终端，点它的**切换**。否则点**启动 agent**，在列表里点要用的 agent 后面的**选择**。机器人会在这个 workspace 里新开一个 herdr tab 并运行该 agent，卡片变成“herdr · 当前终端”。
 5. 给 agent 发一条文字，例如“列出当前目录的文件”。机器人先回复“herdr 已受理（非任务完成），进展将在回复卡显示。”，这句话只表示 herdr 收下了文字。
 6. 回复卡随后出现，标题栏是“herdr · 处理中”，显示终端画面的最后几行。一轮结束时，标题栏变成“herdr · 已完成”，机器人另发一条“`<标题>` · 已完成”。
@@ -202,7 +202,7 @@ agent 第一次在某个目录启动时，可能停在目录信任之类的对�
 
 | 命令 | 作用 |
 | --- | --- |
-| `/sessions` | 重新发 workspace 选择卡，用来换终端 |
+| `/sessions` | 重新发 session 选择卡，用来换终端 |
 | `/status` | 显示当前绑定的终端 |
 | `/history` | 显示当前终端画面的最后 40 行 |
 | `/queue` | 查看 agent 忙时排队的消息；`/queue clear` 清空 |
@@ -224,7 +224,7 @@ agent 正在工作时再发消息，默认进队列，等这一轮结束再发�
 | 日志里有 `feishu.message.rejected`，`reason` 是 `sender_not_allowed` | 发消息的人不是 `HERDR_FEISHU_OWNER_OPEN_ID`。重新取 open_id，确认以 `ou_` 开头，且是在这个应用里取的，不是 `cli_` 开头的 App ID。 |
 | `reason` 是 `not_p2p` | 消息来自群聊。只服务私聊，请在和机器人的单聊里发。 |
 | 文字能回复，卡片按钮点了没有反应 | 没有订阅**卡片回传交互**（`card.action.trigger`），或回调的订阅方式不是长连接，或改完没有发布新版本。 |
-| 卡片写着“herdr 未连接” | herdr server 没在运行，或 herdr-feishu 找不到 `herdr`。用同一个账号运行 `herdr status server --json` 检查。找不到命令时设 `HERDR_FEISHU_HERDR_CLI=<herdr 的路径>`。server 恢复后不用重启 herdr-feishu。 |
+| 卡片写着“herdr 未连接” | herdr server 没在运行，或 herdr-feishu 找不到 `herdr`。用同一个账号运行 `herdr session list` 和 `herdr --session <名字> status server --json` 检查。找不到命令时设 `HERDR_FEISHU_HERDR_CLI=<herdr 的路径>`。server 恢复后不用重启 herdr-feishu。 |
 | “启动 agent”列表是空的，或缺 claude、codex | 列表只含可执行文件在 herdr-feishu 进程 `PATH` 里的 agent。在能运行 `claude` 或 `codex` 的同一个终端里启动 herdr-feishu，或把它们所在目录加进 `PATH`，重启后再点**启动 agent**。 |
 | 启动时日志是 `could not resolve bot identity` 等飞书错误 | 多半是 App ID 或 App Secret 填错、没有添加机器人能力，或使用 Lark 却没设 `HERDR_FEISHU_DOMAIN=lark`。 |
 

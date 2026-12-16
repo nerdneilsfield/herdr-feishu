@@ -10,12 +10,12 @@
 
 ## 前提
 
-- 运行 herdr-feishu 的机器上装了 herdr，它的 server 正在运行：`herdr server`（无界面），或者一个 detach 之后仍在运行的普通 `herdr` 会话。`herdr status server --json` 报告 server 在运行，就说明 CLI 和 server 都可用。已用 herdr 0.9.5 测试。
+- 运行 herdr-feishu 的机器上装了 herdr，它的 server 正在运行：`herdr server`（无界面），或者一个 detach 之后仍在运行的普通 `herdr` 会话。`herdr session list` 列出了 `running: true` 的 session，就说明 CLI 和 server 都可用。已用 herdr 0.9.5 测试。
 - `herdr` 在运行 herdr-feishu 的进程的 `PATH` 里，或者用 `HERDR_FEISHU_HERDR_CLI` 指定它的路径。
 - 这台机器上装了 Node.js 22 或更高版本和 npm。
 - 你有一个能创建企业自建应用的飞书/Lark 账号。如果组织要审核应用发布，第 6 步发布的版本需要管理员批准。
 
-herdr-feishu 只连一个 herdr 会话，默认连 herdr 的默认会话。要连命名会话，在 herdr-feishu 的环境里设 herdr 自己的 `HERDR_SESSION=<名字>`，herdr CLI 会继承它。
+herdr-feishu 连所有在跑的 herdr session。每次轮询它运行 `herdr session list --json`，再对每个 `running: true` 的 session 读 `herdr --session <名字> api snapshot`。每条 herdr 命令都显式带 `--session <名字>`，所以不需要设 `HERDR_SESSION`，设了也没有影响。已停止的 session 不显示。
 
 ## 1. 创建应用
 
@@ -79,7 +79,6 @@ herdr-feishu --env-file <文件路径>
 
 - Lark：`HERDR_FEISHU_DOMAIN=lark`。不设置就连接飞书。
 - `herdr` 不在 `PATH` 里：`HERDR_FEISHU_HERDR_CLI=<路径>`。
-- 用的是命名的 herdr 会话：`HERDR_SESSION=<名字>`（herdr 自己的变量，不是 herdr-feishu 的设置）。
 - 想把状态文件放在别处：`HERDR_FEISHU_STATE_FILE=<路径>`。
 
 每个变量的完整说明见[参考](./reference.md#环境变量)。在前台启动：
@@ -110,8 +109,8 @@ herdr-feishu 自己建立 WebSocket 长连接来接收事件和卡片点击，�
 ## 7. 第一次对话
 
 1. 在飞书/Lark 里打开和机器人的私聊，发任意文字。这条消息不会被转发。
-2. 收到标题为“herdr · 选择 workspace”的卡片，列出 herdr server 里的 workspace，每页五个。
-3. 点某个 workspace 的 **展开**，卡片变成它的终端列表。点某一项的 **切换**，卡片变成“herdr · 当前终端”。
+2. 收到标题为“herdr · 选择 session”的卡片，列出在跑的 herdr session，每页五个。
+3. 点某个 session 的 **展开**，再点某个 workspace 的 **展开**，卡片变成它的终端列表。点某一项的 **切换**，卡片变成“herdr · 当前终端”。
 4. 发一条文字。机器人回复“herdr 已受理（非任务完成），进展将在回复卡显示。”，这段文字出现在该终端里。
 5. 回复卡跟着这一轮更新。一轮结束时，机器人发“`<标题>` · 已完成”，回复卡显示终端画面的最后几行。
 
@@ -153,7 +152,7 @@ RestartSec=5
 WantedBy=default.target
 ```
 
-`ExecStart` 要写全局安装后 `herdr-feishu` 的绝对路径，用 `command -v herdr-feishu` 查。Node 由版本管理器安装时，这个路径会随版本管理器和 Node 版本而不同。`%h` 是你的家目录。systemd 单元不读 shell 的配置文件，所以单元里需要一行 `PATH`，包含 `herdr` 所在的目录（Node 由版本管理器提供时，还要包含 `node` 所在的目录）。在聊天里能启动哪些 agent，也是按这个 `PATH` 算的：只有 `PATH` 里有同名可执行文件的 agent 才会出现。用命名的 herdr 会话时，在单元里加 `Environment=HERDR_SESSION=<名字>`。`PATH` 这一点是推断，没有在这里测试过。
+`ExecStart` 要写全局安装后 `herdr-feishu` 的绝对路径，用 `command -v herdr-feishu` 查。Node 由版本管理器安装时，这个路径会随版本管理器和 Node 版本而不同。`%h` 是你的家目录。systemd 单元不读 shell 的配置文件，所以单元里需要一行 `PATH`，包含 `herdr` 所在的目录（Node 由版本管理器提供时，还要包含 `node` 所在的目录）。在聊天里能启动哪些 agent，也是按这个 `PATH` 算的：只有 `PATH` 里有同名可执行文件的 agent 才会出现。`PATH` 这一点是推断，没有在这里测试过。
 
 启动并查看日志：
 

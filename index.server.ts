@@ -166,7 +166,7 @@ export function cliUsage(): string {
     "  HERDR_FEISHU_HERDR_CLI      optional   Default: herdr (resolved via PATH).",
     `  HERDR_FEISHU_STATE_FILE     optional   Default: ${defaultStateFile()}`,
     "",
-    "The herdr session is selected with herdr's own HERDR_SESSION environment variable; the CLI inherits it.",
+    "Every running herdr session is shown; HERDR_SESSION is not used.",
     "",
   ].join("\n");
 }

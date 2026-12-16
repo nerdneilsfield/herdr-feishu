@@ -184,8 +184,8 @@ There is no separate verification step after publishing; go on to step 6.
 ## 6. Your first conversation
 
 1. In Feishu, search for your app's name, open a private chat with the bot, and send any text, for example "hello". This message is not forwarded to an agent.
-2. The bot answers with a card titled "herdr · 选择 workspace". If it says "目前没有 workspace", create a workspace as in step 1, then send `/sessions`.
-3. Press **展开** on the workspace you want. The card becomes "herdr · 选择终端".
+2. The bot answers with a card titled "herdr · 选择 session". If it says "目前没有在跑的 herdr session", start herdr on the host. If the workspace card of your session says "这个 session 里没有 workspace", create a workspace as in step 1, then send `/sessions`.
+3. Press **展开** on your session, then **展开** on the workspace you want. The card becomes "herdr · 选择终端".
 4. If the list already shows a terminal running claude or codex, press **切换** on it. Otherwise press **启动 agent**, then press **选择** next to the agent you want. The bot opens a new herdr tab in that workspace and runs the agent there. The card becomes "herdr · 当前终端".
 5. Send the agent a text, for example "list the files in the current directory". The bot first answers "herdr 已受理（非任务完成），进展将在回复卡显示。". That sentence only means herdr accepted the text.
 6. A reply card follows. Its title bar reads "herdr · 处理中" and it shows the last lines of the terminal screen. When the turn ends, the title bar becomes "herdr · 已完成" and the bot sends one more message, "`<title>` · 已完成".
@@ -202,7 +202,7 @@ A command must be the whole message. Any other text is treated as a prompt.
 
 | Command | What it does |
 | --- | --- |
-| `/sessions` | Sends a new workspace picker card, used to change terminals |
+| `/sessions` | Sends a new session picker card, used to change terminals |
 | `/status` | Shows the terminal the chat is bound to |
 | `/history` | Shows the last 40 lines of the terminal screen |
 | `/queue` | Lists messages queued while the agent is busy; `/queue clear` empties the queue |
@@ -224,7 +224,7 @@ First look at the log in the terminal that runs `herdr-feishu`. Each line looks 
 | The log has `feishu.message.rejected` with `reason` `sender_not_allowed` | The sender is not `HERDR_FEISHU_OWNER_OPEN_ID`. Get the open_id again, check that it starts with `ou_` and was obtained in this app, and that it is not the `cli_` App ID. |
 | `reason` is `not_p2p` | The message came from a group chat. Only private chats are served; write in the one-to-one chat with the bot. |
 | Text works but card buttons do nothing | **卡片回传交互** (`card.action.trigger`) is not subscribed, the callback method is not long connection, or you did not publish a new version after the change. |
-| Cards say "herdr 未连接" | The herdr server is not running, or herdr-feishu cannot find `herdr`. Run `herdr status server --json` as the same account. If the command is not found, set `HERDR_FEISHU_HERDR_CLI=<path to herdr>`. herdr-feishu recovers without a restart once the server is back. |
+| Cards say "herdr 未连接" | The herdr server is not running, or herdr-feishu cannot find `herdr`. Run `herdr session list` and `herdr --session <name> status server --json` as the same account. If the command is not found, set `HERDR_FEISHU_HERDR_CLI=<path to herdr>`. herdr-feishu recovers without a restart once the server is back. |
 | The "启动 agent" list is empty or lacks claude or codex | The list contains only agents whose executable is on the `PATH` of the herdr-feishu process. Start herdr-feishu from a terminal where `claude` or `codex` runs, or add their directory to `PATH`, restart, and press **启动 agent** again. |
 | The log shows `could not resolve bot identity` or another Feishu error at startup | Usually the App ID or App Secret is wrong, the bot capability is missing, or you use Lark without `HERDR_FEISHU_DOMAIN=lark`. |
 

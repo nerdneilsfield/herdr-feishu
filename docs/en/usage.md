@@ -8,17 +8,20 @@ The bot's replies and button labels are in Chinese. This guide quotes them exact
 
 Two terms come up repeatedly. The **target** is the one terminal the chat is bound to; the plain text you send goes to it. A terminal is one herdr pane: an agent such as claude or codex, or a plain shell. The **reply card** is the card the bot keeps for each turn and updates while the agent works.
 
-## Pick a workspace and a terminal
+## Pick a session, a workspace and a terminal
 
-Send `/sessions`, or send any text while nothing is bound. The bot answers with a card titled "herdr · 选择 workspace".
+Send `/sessions`, or send any text while nothing is bound. The bot answers with a card titled "herdr · 选择 session".
 
-1. The card lists five workspaces per page with the project, status, number of terminals, and how many agents are running or waiting for you. **上一页** and **下一页** turn the page, and **刷新** reloads the list.
-2. Press **展开** on a workspace. The card becomes "herdr · 选择终端" and lists the terminals of that workspace, agents and plain shells together.
-3. Press **切换** on one. The card becomes "herdr · 当前终端", and the text you send now goes to that terminal.
+1. The card lists the running herdr sessions, five per page, with the number of workspaces, how many agents are running or waiting for you, and "当前" for the session of the bound terminal. **上一页** and **下一页** turn the page, and **刷新** reloads the list. With no running session the bot says "目前没有在跑的 herdr session。请先在宿主机上启动 herdr。".
+2. Press **展开** on a session. The card becomes "herdr · 选择 workspace · <session>" and lists its workspaces, five per page, with the project, status, number of terminals, and how many agents are running or waiting for you. **返回 session** goes back to the session list. An empty session says "这个 session 里没有 workspace。请先在 herdr 里创建。".
+3. Press **展开** on a workspace. The card becomes "herdr · 选择终端" and lists the terminals of that workspace, agents and plain shells together.
+4. Press **切换** on one. The card becomes "herdr · 当前终端", and the text you send now goes to that terminal.
 
-On the second-level card, **刷新** stays on that level and **返回 workspace** goes back to the list. The current target shows "当前" in place of a button.
+On the terminal card, **刷新** stays on that level and **返回 workspace** goes back to that session's workspace list. The current target shows "当前" in place of a button.
 
 Send `/status` at any time to see the current target: title, agent and state, workspace and directory. With nothing bound, the bot answers "当前未绑定终端，请先选择终端。".
+
+Workspaces are shown as "<session> / <workspace name>" on the status, history and overview cards, because two sessions can have workspaces with the same name.
 
 The binding follows the terminal, not its place in herdr: if you move a pane to another workspace in herdr, the binding stays.
 

@@ -19,7 +19,7 @@ herdr-feishu 在启动时读取这些环境变量，也可以用 `herdr-feishu -
 | `HERDR_FEISHU_HERDR_CLI` | 否 | `herdr`（在 `PATH` 里找） | `herdr` CLI 的路径。 |
 | `HERDR_FEISHU_STATE_FILE` | 否 | `~/.herdr-feishu/state.json` | 状态文件位置。shell 任务的日志放在它旁边的 `jobs/` 目录。 |
 
-herdr 会话用 herdr 自己的 `HERDR_SESSION=<名字>` 选择，herdr CLI 从 herdr-feishu 进程的环境里继承它。不设置就用默认会话。这不是 herdr-feishu 的设置。
+herdr-feishu 使用所有在跑的 herdr session，不需要选择。每条 herdr 命令都显式带 `--session <名字>`，所以 herdr 的 `HERDR_SESSION` 对它没有影响。
 
 必填变量为空或缺失时，进程记录 `herdr-feishu: missing required env: <变量名>` 并以状态码 1 退出。其他启动失败，包括读不了状态文件（见[状态文件](#状态文件)），同样以状态码 1 退出。
 
@@ -45,7 +45,7 @@ herdr 会话用 herdr 自己的 `HERDR_SESSION=<名字>` 选择，herdr CLI 从 
 | `/help` | 显示帮助卡。 |
 | `/sessions` | 发一张新的 workspace 选择卡。 |
 | `/status` | 显示当前目标。没有绑定时回复“当前未绑定终端，请先选择终端。” |
-| `/overview` | 显示 herdr、宿主机和各 agent 的状态：herdr 版本和 server 状态、轮询是否正常、主机名、负载、内存、开机时长，以及每个 workspace 和它下面的 agent（普通 shell 终端不计入），等你处理的排在最前。 |
+| `/overview` | 显示 herdr、宿主机和各 agent 的状态：herdr 版本和在跑的 session（例如“0.9.5 · 状态 2 个 session 在跑：a, b”，或“没有在跑的 session”）、轮询是否正常、主机名、负载、内存、开机时长，以及每个 workspace 和它下面的 agent（普通 shell 终端不计入），等你处理的排在最前。 |
 | `/history` | 显示当前终端画面的最后 40 行。 |
 | `/history more` | 在 `/history` 之后发，回复“这次 /history 显示的是终端画面，没有更早的内容。”没有更早的页可翻。 |
 | `/behavior` | 显示忙时消息的处置方式。`/behavior queue`、`/behavior steer`、`/behavior interrupt` 切换，设置会保存。 |
@@ -67,16 +67,19 @@ herdr 会话用 herdr 自己的 `HERDR_SESSION=<名字>` 选择，herdr CLI 从 
 
 ### 选择
 
-选择分两层，在同一张卡上就地编辑。较旧的选择卡、帮助卡和历史卡仍然可用：点旧的选择卡会把它当作当前选择卡，不会被拒绝。只有“需要处理”卡的按键（提示变化后失效）和 `/shell` 的确认卡（被新的确认取代或处理过后失效，提示“这条确认已失效”）会过期。
+选择分三层（session、workspace、终端），在同一张卡上就地编辑。较旧的选择卡、帮助卡和历史卡仍然可用：点旧的选择卡会把它当作当前选择卡，不会被拒绝。只有“需要处理”卡的按键（提示变化后失效）和 `/shell` 的确认卡（被新的确认取代或处理过后失效，提示“这条确认已失效”）会过期。
 
 | 卡片 | 内容 | 按钮 |
 | --- | --- | --- |
-| “herdr · 选择 workspace” | 每页五个 workspace：项目、状态、终端数、运行中或等你处理的 agent 数，当前绑定的那个标“当前”。 | **展开**、**上一页**、**下一页**、**刷新** |
-| “herdr · 选择终端” | 一个 workspace 下的终端，agent 和普通 shell 都有，显示 agent 种类和状态（“运行中”“空闲”“⚠️ 等待处理”“普通终端”“启动中”）。 | **切换**（当前目标显示“当前”；还在启动的终端显示“暂不可选”）、**新开终端**、**启动 agent**、**返回 workspace**、**刷新** |
+| “herdr · 选择 session” | 每个在跑的 herdr session 一行，每页五个：workspace 数、运行中或等你处理的 agent 数，当前绑定终端所在的 session 标“当前”。没有在跑的 session 时显示“目前没有在跑的 herdr session。请先在宿主机上启动 herdr。” | **展开**、**上一页**、**下一页**、**刷新** |
+| “herdr · 选择 workspace · <session>” | 这个 session 的 workspace，每页五个：项目、状态、终端数、运行中或等你处理的 agent 数，当前绑定的那个标“当前”。session 里没有 workspace 时显示“这个 session 里没有 workspace。请先在 herdr 里创建。” | **展开**、**上一页**、**下一页**、**返回 session**、**刷新** |
+| “herdr · 选择终端” | 一个 workspace 下的终端，agent 和普通 shell 都有，显示 agent 种类和状态（“运行中”“空闲”“⚠️ 等待处理”“普通终端”“启动中”）。 | **切换**（当前目标显示“当前”；还在启动的终端显示“暂不可选”）、**新开终端**、**启动 agent**、**返回 workspace**（回到这个 session 的 workspace 列表）、**刷新** |
 | “herdr · 启动 agent” | herdr 支持的 agent 种类里，herdr-feishu 进程的 `PATH` 中有同名可执行文件的那些。 | 每个 agent 一个 **选择**、**返回 workspace**、**刷新** |
 | “herdr · 当前终端” | 切换后和 `/status` 显示：标题、agent 和状态、workspace 和目录。 | 导航行 |
 
 **新开终端** 和 **启动 agent** 在 workspace 里新开一个 herdr tab，不抢焦点，并立刻绑定新终端。在 agent 种类上点 **选择** 会开 tab、运行 `herdr agent start` 并绑定这个 agent，没有后续选项。**刷新** 停留在当前这一层。
+
+两个 session 里可以有同名的 workspace，所以“herdr · 当前终端”卡、历史卡、总览、“herdr · 选择终端”卡的标题，以及简短的“轮次已结束”“需要处理”卡里，workspace 都显示成“<session> / <workspace 名>”。
 
 ### 一轮对话中
 
@@ -193,7 +196,7 @@ Esc 只有在 agent CLI 把它当作中断时才能停下一轮。打断失败�
 
 格式有版本号，目前是 3。文件不是合法的 JSON 或结构不对时，进程以 `state file is corrupt: <路径>` 退出。把文件移走再启动：绑定会丢失，其余内容重新建立。旧 orca-feishu 的状态文件不会被读取，因为默认路径不同。
 
-启动时保存的绑定会和 herdr 核对。终端已不存在时，机器人回复“上次绑定的终端已不在（herdr 可能重启过）”并发一张选择卡。herdr server 重启后，旧的终端和它们的进程都没了，所以绑定一定会被丢弃。把 pane 移到别的 workspace 不会改变它的 `terminal_id`，所以绑定在这种情况下保留。
+启动时保存的绑定会和 herdr 核对。终端已不存在时，机器人回复“上次绑定的终端已不在（herdr 可能重启过）”并发一张选择卡。herdr server 重启后，旧的终端和它们的进程都没了，所以绑定一定会被丢弃。0.2.0 及更早版本保存的绑定里的 id 不带 session，所以升级后找不到那个终端：机器人会说绑定的终端已不存在并发一张选择卡，重新选一次即可。0.2.0 及更早版本发出的旧选择卡上的“返回 workspace”会回到 session 列表。把 pane 移到别的 workspace 不会改变它的 `terminal_id`，所以绑定在这种情况下保留。
 
 ## 日志
 
@@ -201,7 +204,7 @@ Esc 只有在 agent CLI 把它当作中断时才能停下一轮。打断失败�
 
 ## 已知限制
 
-- 一个 herdr server（一个 herdr 会话），一个机器人，一个用户，只有私聊。
+- 一个机器人，一个用户，只有私聊。
 - 只处理文字和富文本消息。
 - 只有终端形态。没有结构化的对话视图：没有对话记录，不显示工具，也没有助手文字。回复卡显示画面，最终卡显示画面最后 20 行（超过 12000 字符截断），其中包含 agent CLI 自己的界面。`/history` 只显示画面最后 40 行。
 - herdr 不暴露权限提示背后的请求，也没有批准或拒绝的接口，所以用画面加按键代替。不提供 Ctrl-C。有些对话框会忽略部分按键：claude 的目录信任对话框不认数字键，要用 **↑**、**↓** 和 **Enter**。

@@ -14,7 +14,7 @@ function terminal(over: Partial<TerminalSummary> & { paneKey: string }): Termina
 }
 
 function workspace(agents: TerminalSummary[] = [], over: Partial<WorkspaceSummary> = {}): WorkspaceSummary {
-  return { id: "r1::/tmp/proj", name: "master", projectName: "proj", repoId: "r1", directory: "/tmp/proj", status: "idle", terminalCount: agents.length, agents, ...over };
+  return { id: "r1::/tmp/proj", session: "", name: "master", projectName: "proj", repoId: "r1", directory: "/tmp/proj", status: "idle", terminalCount: agents.length, agents, ...over };
 }
 
 function collectButtons(card: Record<string, unknown>): Array<Record<string, unknown>> {
@@ -66,7 +66,8 @@ const header = (card: Record<string, unknown>): { title: string; template: strin
 describe("schema 2.0", () => {
   test("全部卡片顶层 schema 为 2.0，按钮用 behaviors callback 而不是 1.0 的 action 容器", () => {
     const cards = [
-      builders.workspacePicker({ workspaces: [workspace()], page: 0, pickerRevision: 1, currentWorktreeId: null, connected: true, truncated: false }),
+      builders.herdrSessionPicker({ sessions: ["s"], workspaces: [workspace()], page: 0, pickerRevision: 1, currentSession: null, connected: true }),
+      builders.workspacePicker({ session: "s", workspaces: [workspace()], page: 0, pickerRevision: 1, currentWorktreeId: null, connected: true, truncated: false }),
       builders.sessionPicker({ workspace: workspace(), terminals: [terminal({ paneKey: PANE })], pickerRevision: 1, currentPaneKey: null, connected: true, truncated: false }),
       builders.current({ terminal: terminal({ paneKey: PANE }), workspace: workspace() }),
       builders.attention({ terminal: terminal({ paneKey: PANE, state: "waiting" }), screen: ["❯ 1. red"], expired: false, seq: 0 }),
@@ -93,7 +94,7 @@ describe("schema 2.0", () => {
 
 describe("workspace picker", () => {
   const picker = (workspaces: WorkspaceSummary[], over: Partial<Parameters<CardBuilders["workspacePicker"]>[0]> = {}) =>
-    builders.workspacePicker({ workspaces, page: 0, pickerRevision: 7, currentWorktreeId: null, connected: true, truncated: false, ...over });
+    builders.workspacePicker({ session: "s", workspaces, page: 0, pickerRevision: 7, currentWorktreeId: null, connected: true, truncated: false, ...over });
 
   test("一行一个 workspace：项目名、状态、终端数、运行与待处理；“当前”按绑定的 workspace 判断", () => {
     const text = collectMarkdown(picker([
@@ -176,7 +177,7 @@ describe("session picker", () => {
 
   test("可以返回 workspace 列表；空 workspace 明说", () => {
     const back = collectButtons(picker([terminal({ paneKey: PANE })])).find((b) => callbackValue(b)["action"] === "back_workspaces");
-    expect(callbackValue(back!)).toEqual({ action: "back_workspaces", pickerRevision: 3 });
+    expect(callbackValue(back!)).toEqual({ action: "back_workspaces", pickerRevision: 3, session: "" });
     expect(collectMarkdown(picker([]))).toContain("还没有终端");
   });
 
@@ -211,13 +212,13 @@ describe("启动 agent 卡", () => {
     expect(picks[0]).toEqual({ action: "pick_agent_kind", agent: "claude", pickerRevision: 5, worktreeId: "r1::/tmp/proj" });
     // agent 落在 value 的前 128 个字符里：同一个 workspace 里的 CLI 靠它才分得开。
     expect(new Set(picks.map((v) => JSON.stringify(v).slice(0, 128))).size).toBe(2);
-    expect(callbackValue(collectButtons(card).find((b) => callbackValue(b)["action"] === "back_workspaces")!)).toEqual({ action: "back_workspaces", pickerRevision: 5 });
+    expect(callbackValue(collectButtons(card).find((b) => callbackValue(b)["action"] === "back_workspaces")!)).toEqual({ action: "back_workspaces", pickerRevision: 5, session: "" });
   });
 
   test("刷新按钮带 workspaceId：旧卡刷新也留在这个 workspace 的终端列表", () => {
     const card = builders.agentPicker({ workspace: workspace(), agents, pickerRevision: 5 });
     const refresh = collectButtons(card).map(callbackValue).find((v) => v["action"] === "refresh_agents");
-    expect(refresh).toEqual({ action: "refresh_agents", pickerRevision: 5, workspaceId: "r1::/tmp/proj" });
+    expect(refresh).toEqual({ action: "refresh_agents", pickerRevision: 5, workspaceId: "r1::/tmp/proj", session: "" });
   });
 
   test("一个 agent CLI 都没登记时明说", () => {
@@ -246,7 +247,7 @@ describe("未绑定终端的短卡", () => {
   });
 
   test("workspace 已经不在快照里时，用 worktreeId 顶上", () => {
-    const card = builders.terminalEvent({ workspace: { id: "r1::/tmp/gone", name: "r1::/tmp/gone" }, terminal: terminal({ paneKey: PANE }), ended: true });
+    const card = builders.terminalEvent({ workspace: { id: "r1::/tmp/gone", name: "r1::/tmp/gone", session: "" }, terminal: terminal({ paneKey: PANE }), ended: true });
     expect(collectMarkdown(card)).toContain("**r1::/tmp/gone · Claude**");
   });
 

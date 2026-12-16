@@ -52,10 +52,14 @@ function setup(snapshots: ExecResult[], handler: (args: string[]) => ExecResult 
   const queue = [...snapshots];
   const port = createHerdrPort({
     cli: "herdr", pollMs: 60_000, now: () => (t += 1000),
+    // 一个在跑的 session "s"；其余调用都必须带 --session s，记录时去掉这两个参数。
     exec: async (args) => {
-      if (args[0] === "api") return queue.length > 1 ? queue.shift()! : queue[0]!;
-      calls.push(args);
-      return handler(args);
+      if (args[0] === "session") return { stdout: JSON.stringify({ sessions: [{ name: "s", running: true }, { name: "off", running: false }] }), stderr: "" };
+      if (args[0] !== "--session" || args[1] !== "s") throw new Error(`no --session: ${args.join(" ")}`);
+      const rest = args.slice(2);
+      if (rest[0] === "api") return queue.length > 1 ? queue.shift()! : queue[0]!;
+      calls.push(rest);
+      return handler(rest);
     },
   });
   // 每个成功的轮询周期一条记录，装着这一周期的变化（onPoll 先于变化事件）；失败的轮询没有记录。
@@ -65,11 +69,11 @@ function setup(snapshots: ExecResult[], handler: (args: string[]) => ExecResult 
   return { port, calls, ticks };
 }
 
-const ref = { worktreeId: "w2", paneKey: "term_a", handle: "term_a" };
+const ref = { worktreeId: "s/w2", paneKey: "s/term_a", handle: "s/term_a" };
 
 /** 轮询记下的 term_a 当前提示起点：会话点击时核对过的值。 */
 function promptOf(port: ReturnType<typeof setup>["port"]) {
-  const a = port.listWorkspaces().flatMap((w) => w.agents).find((t) => t.paneKey === "term_a");
+  const a = port.listWorkspaces().flatMap((w) => w.agents).find((t) => t.paneKey === "s/term_a");
   return { kind: "prompt", stateStartedAt: a?.stateStartedAt ?? null } as const;
 }
 const interrupt = { kind: "interrupt" } as const;
@@ -87,7 +91,7 @@ describe("herdr adapter", () => {
       snapshot([agent({ agent_status: "idle", state_change_seq: 17, completion_seq: 16 })]),
     ]);
     await port.start();
-    expect(port.listWorkspaces().find((w) => w.id === "w2")?.agents[0]).toMatchObject({ paneKey: "term_a", handle: "term_a", state: "working", agent: "codex" });
+    expect(port.listWorkspaces().find((w) => w.id === "s/w2")?.agents[0]).toMatchObject({ paneKey: "s/term_a", handle: "s/term_a", state: "working", agent: "codex" });
 
     await port.getTerminalFresh(ref);
     const ended = lastChanges(ticks);
@@ -127,10 +131,10 @@ describe("herdr adapter", () => {
       snapshot([agent({ agent_status: "done", state_change_seq: 9, completion_seq: 5 })]),
     ]);
     await port.start();
-    const first = port.listWorkspaces().find((w) => w.id === "w2")?.agents[0]?.stateStartedAt;
+    const first = port.listWorkspaces().find((w) => w.id === "s/w2")?.agents[0]?.stateStartedAt;
     await port.getTerminalFresh(ref);
     expect(lastChanges(ticks)).toEqual([]);
-    expect(port.listWorkspaces().find((w) => w.id === "w2")?.agents[0]?.stateStartedAt).toBe(first);
+    expect(port.listWorkspaces().find((w) => w.id === "s/w2")?.agents[0]?.stateStartedAt).toBe(first);
     await port.getTerminalFresh(ref);
     const [change] = lastChanges(ticks);
     expect(lastChanges(ticks)).toHaveLength(1);
@@ -141,7 +145,7 @@ describe("herdr adapter", () => {
   it("marks a starting agent and reports the workspace each terminal is in now", async () => {
     const { port } = setup([snapshot([agent({ agent_status: "unknown", launch_pending: true })])]);
     await port.start();
-    expect(await port.getTerminalFresh(ref)).toMatchObject({ state: "working", starting: true, worktreeId: "w2" });
+    expect(await port.getTerminalFresh(ref)).toMatchObject({ state: "working", starting: true, worktreeId: "s/w2" });
     await port.close();
   });
 
@@ -179,7 +183,7 @@ describe("herdr adapter", () => {
       snapshot([agent({ agent_status: "idle", state_change_seq: 30 })]),
     ]);
     await port.start();
-    expect(await port.getTerminalFresh(ref)).toMatchObject({ agent: "codex", state: "working", handle: "term_a" });
+    expect(await port.getTerminalFresh(ref)).toMatchObject({ agent: "codex", state: "working", handle: "s/term_a" });
     const [appeared] = lastChanges(ticks);
     expect(appeared?.previous).toBeNull();
     expect(appeared?.next?.state).toBe("working");
@@ -195,7 +199,7 @@ describe("herdr adapter", () => {
     const { port } = setup([snapshot([agent({ agent_status: "unknown" })], [shell, { ...shell, pane_id: "w2:p1", terminal_id: "term_a", workspace_id: "w2", tab_id: "w2:t1", agent: "codex" }])]);
     await port.start();
     expect((await port.getTerminalFresh(ref))?.state).toBe("working");
-    expect(await port.getTerminalFresh({ worktreeId: "w1", paneKey: "term_s", handle: "w1:p1" })).toMatchObject({ state: null, agent: null });
+    expect(await port.getTerminalFresh({ worktreeId: "s/w1", paneKey: "s/term_s", handle: "s/w1:p1" })).toMatchObject({ state: null, agent: null });
     await port.close();
   });
 
@@ -206,20 +210,20 @@ describe("herdr adapter", () => {
     const { port, calls } = setup([snapshot([moved], [{ ...moved, agent_status: "idle" }, shell])]);
     await port.start();
     expect(await port.send(ref, "--help", "agent")).toEqual({ ok: true });
-    expect(await port.send({ worktreeId: "w1", paneKey: "term_s", handle: "term_s" }, "ls", "shell")).toEqual({ ok: true });
+    expect(await port.send({ worktreeId: "s/w1", paneKey: "s/term_s", handle: "s/term_s" }, "ls", "shell")).toEqual({ ok: true });
     // 意图是 agent 而现看一眼没有 agent 行：不发，按“agent 已不在”处理。
-    expect(await port.send({ worktreeId: "w1", paneKey: "term_s", handle: "term_s" }, "hi", "agent")).toEqual({ ok: false, reason: "not_found", detail: REJECT_NO_AGENT });
+    expect(await port.send({ worktreeId: "s/w1", paneKey: "s/term_s", handle: "s/term_s" }, "hi", "agent")).toEqual({ ok: false, reason: "not_found", detail: REJECT_NO_AGENT });
     const fresh = await port.getTerminalFresh(ref);
     expect(await port.sendKey(ref, "y", { kind: "prompt", stateStartedAt: fresh!.stateStartedAt })).toEqual({ ok: true });
-    await port.readScreen("term_a", 5);
+    await port.readScreen("s/term_a", 5);
     expect(calls).toEqual([
       ["agent", "prompt", "w3:p2", "--help"],
       ["pane", "run", "w1:p1", "ls"],
       ["pane", "send-keys", "w3:p2", "y"],
       ["pane", "read", "w3:p2", "--source", "recent-unwrapped", "--lines", "5"],
     ]);
-    expect(await port.send({ worktreeId: "w2", paneKey: "term_gone", handle: "term_gone" }, "hi", "agent")).toMatchObject({ ok: false, reason: "not_found" });
-    await expect(port.readScreen("term_gone", 5)).rejects.toThrow();
+    expect(await port.send({ worktreeId: "s/w2", paneKey: "s/term_gone", handle: "s/term_gone" }, "hi", "agent")).toMatchObject({ ok: false, reason: "not_found" });
+    await expect(port.readScreen("s/term_gone", 5)).rejects.toThrow();
     await port.close();
   });
 
@@ -234,7 +238,7 @@ describe("herdr adapter", () => {
     expect(calls).toEqual([]);
     expect(ticks.length).toBe(before);
     // peek 没有更新轮询状态：最近一次轮询记下的仍是 seq 3 的那份。
-    expect(port.listWorkspaces().find((w) => w.id === "w2")?.agents[0]?.state).toBe("blocked");
+    expect(port.listWorkspaces().find((w) => w.id === "s/w2")?.agents[0]?.state).toBe("blocked");
     await port.close();
   });
 
@@ -269,7 +273,7 @@ describe("herdr adapter", () => {
     const before = ticks.length;
     expect(await port.send(ref, "hi", "agent")).toMatchObject({ ok: false, reason: "not_connected" });
     expect(await port.sendKey(ref, "y", promptOf(port))).toMatchObject({ ok: false, reason: "not_connected" });
-    expect(await port.closeTerminal("term_a")).toMatchObject({ ok: false, reason: "not_connected" });
+    expect(await port.closeTerminal("s/term_a")).toMatchObject({ ok: false, reason: "not_connected" });
     expect(calls).toEqual([]);
     expect(ticks.length).toBe(before);
     expect(port.isReady()).toBe(true);
@@ -283,7 +287,7 @@ describe("herdr adapter", () => {
     await port.start();
     expect(await port.send(ref, "rm -rf x", "agent")).toMatchObject({ ok: false, reason: "not_found" });
     expect(await port.sendKey(ref, "y", promptOf(port))).toMatchObject({ ok: false, reason: "not_found" });
-    expect(await port.closeTerminal("term_a")).toMatchObject({ ok: false, reason: "not_found" });
+    expect(await port.closeTerminal("s/term_a")).toMatchObject({ ok: false, reason: "not_found" });
     expect(calls).toEqual([]);
     await port.close();
   });
@@ -302,7 +306,7 @@ describe("herdr adapter", () => {
     await port.start();
     const reasons = [];
     for (let i = 0; i < 7; i += 1) {
-      const r = await port.closeTerminal("term_a");
+      const r = await port.closeTerminal("s/term_a");
       reasons.push(r.ok ? "ok" : r.reason);
     }
     expect(reasons).toEqual(["ok", "unknown", "unknown", "not_connected", "not_connected", "not_found", "failed"]);
@@ -319,12 +323,12 @@ describe("herdr adapter", () => {
       args[0] === "tab" ? created : args[0] === "agent" ? startReply : { stdout: "", stderr: "" }
     ));
     await port.start();
-    await expect(port.launchAgent("w2", "codex")).rejects.toThrow("agent_start_failed");
+    await expect(port.launchAgent("s/w2", "codex")).rejects.toThrow("agent_start_failed");
     expect(calls.map((c) => c.slice(0, 2).join(" "))).toEqual(["tab create", "agent start", "pane close"]);
     expect(calls[2]).toEqual(["pane", "close", "w2:p7"]);
     calls.length = 0;
     startReply = herdrError("agent_not_ready", "agent is waiting on a dialog");
-    expect(await port.launchAgent("w2", "codex")).toEqual({ worktreeId: "w2", paneKey: "term_n", handle: "term_n" });
+    expect(await port.launchAgent("s/w2", "codex")).toEqual({ worktreeId: "s/w2", paneKey: "s/term_n", handle: "s/term_n" });
     expect(calls.map((c) => c.slice(0, 2).join(" "))).toEqual(["tab create", "agent start"]);
     await port.close();
   });
@@ -354,9 +358,9 @@ describe("herdr adapter", () => {
       stderr: "",
     }));
     await port.start();
-    expect(await port.createWorkspace("w1", "feat")).toMatchObject({ ok: false });
+    expect(await port.createWorkspace("s/w1", "feat")).toMatchObject({ ok: false });
     expect(calls).toEqual([]);
-    expect(await port.createWorkspace("w2", "feat")).toEqual({ ok: true, worktreeId: "w4" });
+    expect(await port.createWorkspace("s/w2", "feat")).toEqual({ ok: true, worktreeId: "s/w4" });
     expect(calls).toEqual([["worktree", "create", "--workspace", "w2", "--branch", "feat", "--label", "feat", "--no-focus"]]);
     await port.close();
   });

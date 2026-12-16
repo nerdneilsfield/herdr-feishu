@@ -19,7 +19,6 @@ const bindingSchema = z.object({
   bindingRevision: z.number().int().nonnegative(),
   pickerMessageId: z.string().nullable(),
   pickerRevision: z.number().int().nonnegative(),
-  pickerWorkspaceId: z.string().nullable(),
 });
 
 const deliverySchema = z.object({

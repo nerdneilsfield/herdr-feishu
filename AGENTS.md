@@ -12,7 +12,7 @@ It was ported from paseo-feishu to Orca, then from Orca to herdr. The herdr desi
 
 ## Requirements from the owner
 
-- Keep the existing architecture and the chat interaction (commands, cards, two-level picker, message queue, live reply card, notifications, `/shell`). Do not redesign the Feishu side.
+- Keep the existing architecture and the chat interaction (commands, cards, the session → workspace → terminal picker, message queue, live reply card, notifications, `/shell`). Do not redesign the Feishu side.
 - Managing several workspaces and several terminals from chat must be convenient.
 - herdr can do less than Orca in places (no transcript, no tool info, no Chat), and the owner accepts that. Say what is missing in user-facing text and docs; do not fake it.
 - Use a mature, maintained library for anything one exists for. Check its current API (context7 or its source) before using it. Hand-write only when no library fits, and say why. Dependencies may be added or removed freely.
@@ -32,7 +32,7 @@ npx vitest run test/session.test.ts -t "queue"   # one test by name
 
 There is no linter.
 
-herdr is on PATH (`herdr --version`). It picks the session from `HERDR_SESSION`. Do experiments in a named session, never in the owner's default one: a `--session <name> server` started for the test, stopped with `herdr --session <name> server stop` afterwards. Useful when working on the adapter:
+herdr is on PATH (`herdr --version`). herdr-feishu drives every running herdr session at once and passes `--session` on every call, so `HERDR_SESSION` does not matter to it; while the bridge runs it also sees your test sessions. Do experiments in a named session, never in the owner's default one: a `--session <name> server` started for the test, stopped with `herdr --session <name> server stop` afterwards. Useful when working on the adapter:
 
 ```bash
 herdr --session <name> api snapshot           # workspaces, tabs, panes and agents in one call
@@ -58,7 +58,9 @@ One Node process holds a long-lived Feishu WebSocket and translates between chat
 
 How herdr shapes the port:
 
-- The chat binds to a terminal. Its key (`paneKey`) and its `handle` are both herdr's `terminal_id`, which survives moving the pane to another workspace. Never store a `pane_id`: the adapter looks the current one up in the snapshot by `terminal_id` for every operation (send, key and close take a side-effect-free `peek()` first: one `api snapshot` that does not touch the poll state or fire `onChange`/`onPoll`, so the session's "sent, not yet observed" record and its poll count are not disturbed). After a full herdr restart the old `terminal_id` is gone and the binding is dropped; `pane_id`s are reused then.
+- One machine can run several herdr sessions, and their `workspace_id`s, `terminal_id`s and `pane_id`s collide (each session starts at `w1`). Each poll runs `herdr session list --json`, then `herdr --session <name> api snapshot` for every running session. The adapter rewrites `workspace_id` and `terminal_id` to `<session>/<id>` as soon as it parses a snapshot; every id outside the adapter has that form, and `splitKey` turns it back into `--session <name>` plus the raw id. A session listed as running whose snapshot fails fails the whole poll, so its terminals are not reported as closed.
+
+- The chat binds to a terminal. Its key (`paneKey`) and its `handle` are both the session-scoped `terminal_id`, which survives moving the pane to another workspace. Never store a `pane_id`: the adapter looks the current one up in the snapshot by `terminal_id` for every operation (send, key and close take a side-effect-free `peek()` first: one `api snapshot` of that session that does not touch the poll state or fire `onChange`/`onPoll`, so the session's "sent, not yet observed" record and its poll count are not disturbed). After a full herdr restart the old `terminal_id` is gone and the binding is dropped; `pane_id`s are reused then.
 - The adapter polls `herdr api snapshot` and turns differences between snapshots into status events. Events (`events.subscribe`) are not used: they carry no `completion_seq`.
 - Agent state is `idle`, `working`, `blocked`, `done` or `unknown`, with no timestamps. The adapter maps idle/done to done and unknown to working, and sets `stateStartedAt` to local time whenever the mapped state or `completion_seq` changes (for blocked/working: `state_change_seq`). Viewing a finished agent turns `done` into `idle` without a new `completion_seq`, which must not count as a turn end.
 - `lastAssistantMessage` and `tool` are always null; there is no transcript API.

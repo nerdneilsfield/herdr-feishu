@@ -20,7 +20,7 @@ function fakeFeishu(events: string[] = []): { port: FeishuPort; feishu: { sendTe
 
 function stateWithBinding() {
   const state = emptyState();
-  state.binding = { chatId: "c", openId: "owner", target: { kind: "terminal", ...REF }, bindingRevision: 1, pickerMessageId: null, pickerRevision: 0, pickerWorkspaceId: null };
+  state.binding = { chatId: "c", openId: "owner", target: { kind: "terminal", ...REF }, bindingRevision: 1, pickerMessageId: null, pickerRevision: 0 };
   return state;
 }
 
@@ -54,7 +54,7 @@ describe("startup assembly with a restored binding", () => {
     expect(t.session()).toBeDefined();
     // 上次绑定的终端正在跑：回复卡直接开出来。
     await vi.waitFor(() => expect(JSON.stringify(t.feishu.sendCard.mock.calls)).toContain("处理中"));
-    expect(JSON.stringify(t.feishu.sendCard.mock.calls)).not.toContain("选择 workspace");
+    expect(JSON.stringify(t.feishu.sendCard.mock.calls)).not.toContain("选择 session");
 
     t.herdr.screen = ["final answer"]; // 回合结束时读画面当最终正文
     t.herdr.setRow(terminal({ paneKey: PANE, state: "done", stateStartedAt: T0 + 100 }));
@@ -85,7 +85,7 @@ describe("startup assembly with a restored binding", () => {
     expect(events).toEqual(["channel.start", "text", "card"]);
     expect(t.session()!.currentScope()).toBeNull();
     expect(t.feishu.sendText.mock.calls[0]![1]).toContain("上次绑定的终端已不在");
-    expect(JSON.stringify(t.feishu.sendCard.mock.calls[0]![1])).toContain("选择 workspace");
+    expect(JSON.stringify(t.feishu.sendCard.mock.calls[0]![1])).toContain("选择 session");
   });
 
   it("with no herdr snapshot yet, waits for the first successful poll before checking the binding", async () => {

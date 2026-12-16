@@ -28,8 +28,10 @@ export interface TerminalSummary {
 }
 
 export interface WorkspaceSummary {
-  /** herdr 的 workspace id。 */
+  /** `session/workspace_id`：不同 herdr session 的 workspace_id 会重名。 */
   id: string;
+  /** 它所在的 herdr session 名。 */
+  session: string;
   name: string;
   projectName: string;
   repoId: string;
@@ -87,7 +89,9 @@ export interface HerdrPort {
   /** 跑第一次轮询（基线）并开始循环。第一次失败也照常返回，isReady() 为 false。 */
   start(): Promise<void>;
   isReady(): boolean;
-  /** 最新快照，不触发 CLI 调用。 */
+  /** 最新一轮在跑的 herdr session 名，不触发 CLI 调用。 */
+  listSessions(): string[];
+  /** 最新快照，不触发 CLI 调用。全部 session 的 workspace。 */
   listWorkspaces(): WorkspaceSummary[];
   truncated(): boolean;
   /** 某个 workspace 下的全部终端，包含普通 shell 终端。 */
@@ -114,7 +118,8 @@ export interface HerdrPort {
    * 回复卡读画面、未观察到的发送收尾都按它计数，把失败的轮询算进去会提前收尾）。
    */
   onPoll(handler: () => void): () => void;
-  listInstalledAgents(): Promise<Array<{ id: string; name: string }>>;
+  /** worktreeId 决定问哪个 herdr session。 */
+  listInstalledAgents(worktreeId: string): Promise<Array<{ id: string; name: string }>>;
   createTerminal(worktreeId: string): Promise<TerminalRef>;
   launchAgent(worktreeId: string, agent: string): Promise<TerminalRef>;
   /**
@@ -262,8 +267,6 @@ export interface Binding {
   pickerMessageId: string | null;
   /** 每次发出新的选择卡 +1；只用来在按钮 value 里区分卡，不用来拒绝旧卡。 */
   pickerRevision: number;
-  /** 选择卡当前停在哪一层：null = workspace 列表，否则是展开中的 workspace。刷新时留在原层。 */
-  pickerWorkspaceId: string | null;
 }
 
 /** claimed: 已占位未发送；accepted: herdr 已受理；rejected: herdr 明确拒绝；unknown: 结果不确定，禁止自动重发。 */
@@ -455,8 +458,18 @@ export interface CardBuilders {
   shellResult(input: { job: ShellJob; output: string }): FeishuCard;
   /** 危险命令的二次确认：把完整命令和风险一起摆出来。 */
   shellConfirm(input: { pending: PendingShellCommand; connected: boolean }): FeishuCard;
-  /** 第一层：选 workspace。 */
+  /** 第一层：选 herdr session。workspaces 是全部 session 的，用来算每个 session 的计数。 */
+  herdrSessionPicker(input: {
+    sessions: string[];
+    workspaces: WorkspaceSummary[];
+    page: number;
+    pickerRevision: number;
+    currentSession: string | null;
+    connected: boolean;
+  }): FeishuCard;
+  /** 第二层：选某个 session 里的 workspace。workspaces 只含这个 session 的。 */
   workspacePicker(input: {
+    session: string;
     workspaces: WorkspaceSummary[];
     page: number;
     pickerRevision: number;
@@ -464,7 +477,7 @@ export interface CardBuilders {
     connected: boolean;
     truncated: boolean;
   }): FeishuCard;
-  /** 第二层：某个 workspace 下的终端，带“新开终端”“启动 agent”两个按钮。 */
+  /** 第三层：某个 workspace 下的终端，带“新开终端”“启动 agent”两个按钮。 */
   sessionPicker(input: {
     workspace: WorkspaceSummary;
     terminals: TerminalSummary[];
@@ -477,7 +490,7 @@ export interface CardBuilders {
   agentPicker(input: { workspace: WorkspaceSummary; agents: Array<{ id: string; name: string }>; pickerRevision: number }): FeishuCard;
   current(input: { terminal: TerminalSummary; workspace: WorkspaceSummary | null }): FeishuCard;
   /** 未绑定终端的短卡：轮次已结束，或者在等人操作，带“切到这个终端”按钮。 */
-  terminalEvent(input: { workspace: Pick<WorkspaceSummary, "id" | "name">; terminal: TerminalSummary; ended: boolean }): FeishuCard;
+  terminalEvent(input: { workspace: Pick<WorkspaceSummary, "id" | "name" | "session">; terminal: TerminalSummary; ended: boolean }): FeishuCard;
   /**
    * 需要处理卡：终端画面加按键按钮；expired 为 true 时去掉按钮。
    * seq 进到每个按钮的 value 里：SDK 按 value 的前 128 个字符去重，seq 不变的话同一个键在这张卡上只能按一次。
@@ -491,14 +504,17 @@ export interface CardBuilders {
 export type CardAction =
   | { action: "navigate"; destination: "sessions" | "status" | "overview" | "history" | "help" | "commands" }
   | { action: "history_page"; latest: boolean }
+  | { action: "select_session"; session: string; pickerRevision: number }
+  | { action: "back_sessions"; pickerRevision: number }
   | { action: "select_workspace"; workspaceId: string; pickerRevision: number }
-  | { action: "back_workspaces"; pickerRevision: number }
+  /** session 缺省（0.2.0 及更早的旧卡）时回到 session 列表。 */
+  | { action: "back_workspaces"; pickerRevision: number; session?: string }
   | { action: "shell_confirm"; id: string }
   | { action: "shell_cancel"; id: string }
   | { action: "select_terminal"; worktreeId: string; paneKey: string; pickerRevision: number }
-  /** workspaceId：终端列表卡带上，旧卡刷新时仍停在这个 workspace 的终端列表。 */
-  | { action: "refresh_agents"; pickerRevision: number; workspaceId?: string }
-  | { action: "page_agents"; page: number; pickerRevision: number }
+  /** 卡上带着它所在的层：workspaceId → 终端列表，session → workspace 列表，都没有 → session 列表。 */
+  | { action: "refresh_agents"; pickerRevision: number; workspaceId?: string; session?: string }
+  | { action: "page_agents"; page: number; pickerRevision: number; session?: string }
   | { action: "send_key"; paneKey: string; stateStartedAt: number; key: TerminalKey }
   | { action: "new_terminal"; worktreeId: string; pickerRevision: number }
   | { action: "launch_agent"; worktreeId: string; pickerRevision: number }

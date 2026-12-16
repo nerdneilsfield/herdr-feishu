@@ -6,10 +6,11 @@
 
 日志不含 App Secret 和你发的提示词，但错误行会带底层库的错误消息，分享日志前先读一遍。
 
-排查 herdr 一侧时，用运行 herdr-feishu 的同一个用户执行；如果用了命名会话，也带上同样的 `HERDR_SESSION`：
+排查 herdr 一侧时，用运行 herdr-feishu 的同一个用户执行：
 
 ```bash
-herdr status server --json
+herdr session list
+herdr --session <名字> status server --json
 ```
 
 `herdr` 在 `HERDR_FEISHU_HERDR_CLI` 指向别处时，用那个路径。
@@ -53,11 +54,11 @@ herdr status server --json
 
 **现象。** 选择卡写着“⚠️ herdr 未连接，操作不可用”，或者机器人回复“herdr 未连接，消息未发送”“herdr 未连接，关不了终端。”之类。
 
-**原因。** herdr-feishu 每 2 秒用 `herdr api snapshot` 读一次 herdr 的状态，最近一次读取失败。常见原因：herdr server 没在运行（herdr 报 `server_not_running`）；`HERDR_FEISHU_HERDR_CLI` 的路径或进程的 `PATH` 里找不到 `herdr`；herdr-feishu 连的 herdr 会话和你在用的不是同一个（`HERDR_SESSION`）。
+**原因。** herdr-feishu 每 2 秒读一次 herdr 的状态：先 `herdr session list --json`，再对每个在跑的 session 执行 `herdr --session <名字> api snapshot`。最近一次读取失败；只要有一个在跑的 session 读不出快照，整次轮询就算失败。常见原因：herdr server 没在运行（herdr 报 `server_not_running`）；`HERDR_FEISHU_HERDR_CLI` 的路径或进程的 `PATH` 里找不到 `herdr`。已停止的 session 不显示，没有在跑的 session 时选择卡会这么说。
 
 **怎么查。**
 
-1. 用运行 herdr-feishu 的同一个用户、同样的 `HERDR_SESSION` 执行 `herdr status server --json`。报告 server 在运行，说明 CLI 和 server 都可用。
+1. 用运行 herdr-feishu 的同一个用户执行 `herdr session list`，再对每个显示在跑的 session 执行 `herdr --session <名字> status server --json`。报告 server 在运行，说明 CLI 和 server 都可用。
 2. 命令找不到时，把 `HERDR_FEISHU_HERDR_CLI` 设成正确的路径，或者修正单元里的 `PATH`。
 3. 日志里的 `herdr.poll.failed` 标记状态从正常变成失败的那一刻，只记一次。
 

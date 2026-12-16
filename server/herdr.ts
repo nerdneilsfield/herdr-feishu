@@ -117,9 +117,37 @@ const createdPaneSchema = z.looseObject({ root_pane: z.looseObject({ pane_id: z.
 const createdWorkspaceSchema = z.looseObject({ workspace: z.looseObject({ workspace_id: z.string() }) });
 const manifestsSchema = z.looseObject({ manifests: z.array(z.looseObject({ agent: z.string() })) });
 const statusSchema = z.looseObject({ version: z.string().nullable(), status: z.string() });
+// session list --json 没有 {id,result} 外壳。
+const sessionListSchema = z.looseObject({ sessions: z.array(z.looseObject({ name: z.string(), running: z.boolean() })) });
 
-type HerdrPane = z.output<typeof paneSchema>;
 type HerdrAgent = z.output<typeof agentSchema>;
+/**
+ * 一个机器上可以同时跑多个 herdr session，各自的 workspace_id、terminal_id、pane_id 互相会重名。
+ * 快照读进来就把 workspace_id、terminal_id 改成 `session/原 id`，往后对外只用这种键；pane_id 保持原样，
+ * 只和它所在的 session 一起交给 CLI。
+ */
+type HerdrPane = z.output<typeof paneSchema> & { session: string };
+type HerdrWorkspace = z.output<typeof workspaceSchema> & { session: string };
+interface Snapshot { workspaces: HerdrWorkspace[]; panes: HerdrPane[]; agents: HerdrAgent[] }
+
+function scoped(session: string, id: string): string {
+  return `${session}/${id}`;
+}
+
+/** `session/原 id` 拆回两半。herdr 的 id 里没有 /，session 名是目录名。 */
+export function splitKey(key: string): { session: string; id: string } {
+  const i = key.lastIndexOf("/");
+  if (i <= 0) throw new Error(`not a session-scoped herdr id: ${key}`);
+  return { session: key.slice(0, i), id: key.slice(i + 1) };
+}
+
+function tagSnapshot(session: string, snap: z.output<typeof snapshotSchema>["snapshot"]): Snapshot {
+  return {
+    workspaces: snap.workspaces.map((w) => ({ ...w, workspace_id: scoped(session, w.workspace_id), session })),
+    panes: snap.panes.map((p) => ({ ...p, terminal_id: scoped(session, p.terminal_id), workspace_id: scoped(session, p.workspace_id), session })),
+    agents: snap.agents.map((a) => ({ ...a, terminal_id: scoped(session, a.terminal_id), workspace_id: scoped(session, a.workspace_id) })),
+  };
+}
 
 /** idle 与 done 都是“空闲可发”；unknown 是有 agent 但 herdr 判断不了，当作忙，不往里敲字。 */
 export function mapState(status: HerdrAgent["agent_status"]): AgentState {
@@ -179,10 +207,22 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     return schema.parse(c.result);
   }
 
+  /** 在跑的 herdr session 名，按 herdr 列出的顺序。 */
+  async function runningSessions(): Promise<string[]> {
+    const r = await exec(["session", "list", "--json"], READ_TIMEOUT_MS);
+    if (r.failure) throw new Error((r.stderr || r.stdout).trim().slice(0, 300) || `herdr session list failed (${r.failure})`);
+    return sessionListSchema.parse(JSON.parse(r.stdout)).sessions.filter((s) => s.running).map((s) => s.name);
+  }
+
+  async function snapshotOf(session: string): Promise<Snapshot> {
+    return tagSnapshot(session, (await read(["--session", session, "api", "snapshot"], snapshotSchema)).snapshot);
+  }
+
   // ---- 轮询与快照 ----
   let entries: Map<string, Entry> | null = null; // agent 行，按 terminal_id；null 表示还没有基线
   let panes: HerdrPane[] = [];
   let workspaces: WorkspaceSummary[] = [];
+  let sessions: string[] = [];
   /** terminal_id → 当前状态的标记与首次见到它的时间。 */
   const started = new Map<string, { mark: string; at: number }>();
   let pollOk = false;
@@ -247,9 +287,13 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
 
   async function doPoll(): Promise<void> {
     if (closed) return;
-    let snap: z.output<typeof snapshotSchema>["snapshot"];
+    let names: string[];
+    let snap: Snapshot;
     try {
-      snap = (await read(["api", "snapshot"], snapshotSchema)).snapshot;
+      // 列出来在跑、却取不到快照的 session（比如刚好被停掉）让整轮失败，保留上一轮：不能把它的终端当成都关了。
+      names = await runningSessions();
+      const parts = await Promise.all(names.map(snapshotOf));
+      snap = { workspaces: parts.flatMap((p) => p.workspaces), panes: parts.flatMap((p) => p.panes), agents: parts.flatMap((p) => p.agents) };
     } catch (err) {
       if (pollOk) logError("herdr.poll.failed", err);
       pollOk = false;
@@ -276,6 +320,7 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
       const root = own.find((p) => p.tab_id === w.active_tab_id) ?? own[0];
       return {
         id: w.workspace_id,
+        session: w.session,
         name: w.label,
         projectName: w.worktree?.repo_name ?? "",
         repoId: w.worktree?.repo_key ?? "",
@@ -286,6 +331,7 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
       };
     });
     panes = snap.panes;
+    sessions = names;
     pollOk = true;
     lastPollAt = at;
     const previous = entries;
@@ -318,15 +364,13 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     return panes.find((p) => p.terminal_id === terminalId) ?? null;
   }
 
-  type Snapshot = z.output<typeof snapshotSchema>["snapshot"];
-
   /**
-   * 写入前现看一眼：跑一次 api snapshot（约 11 ms），不碰 entries、panes、started、workspaces，也不发 tick——
+   * 写入前现看一眼终端所在的 session：跑一次 api snapshot（约 11 ms），不碰 entries、panes、started、workspaces，也不发 tick——
    * 否则会话的“已发出、未观察到”记录会在文字发出之前就被清掉，还白白消耗观察周期。失败返回 null。
    */
-  async function peek(): Promise<Snapshot | null> {
+  async function peek(session: string): Promise<Snapshot | null> {
     try {
-      return (await read(["api", "snapshot"], snapshotSchema)).snapshot;
+      return await snapshotOf(session);
     } catch {
       return null;
     }
@@ -349,13 +393,14 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     check: (snap: Snapshot) => SendResult | null,
     args: (paneId: string) => string[],
   ): Promise<SendResult> {
-    const snap = await peek();
+    const { session } = splitKey(terminalId);
+    const snap = await peek(session);
     if (!snap) return { ok: false, reason: "not_connected", detail: "herdr snapshot failed" };
     const pane = snap.panes.find((p) => p.terminal_id === terminalId);
     if (!pane) return { ok: false, reason: "not_found", detail: "terminal is gone" };
     const refused = check(snap);
     if (refused) return refused;
-    const result = classifySend(await call(args(pane.pane_id), WRITE_TIMEOUT_MS));
+    const result = classifySend(await call(["--session", session, ...args(pane.pane_id)], WRITE_TIMEOUT_MS));
     kickPoll();
     return result;
   }
@@ -365,13 +410,15 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
   }
 
   /** ref.handle 是 terminal_id；paneId 是刚建出来的 pane，只给紧接着的 agent start 用。 */
-  async function createTab(worktreeId: string): Promise<{ ref: TerminalRef; paneId: string }> {
+  async function createTab(worktreeId: string): Promise<{ ref: TerminalRef; paneId: string; session: string }> {
+    const { session, id } = splitKey(worktreeId);
     const cwd = directoryOf(worktreeId);
     const { root_pane } = await read(
-      ["tab", "create", "--workspace", worktreeId, ...(cwd ? ["--cwd", cwd] : []), "--no-focus"],
+      ["--session", session, "tab", "create", "--workspace", id, ...(cwd ? ["--cwd", cwd] : []), "--no-focus"],
       createdPaneSchema, WRITE_TIMEOUT_MS,
     );
-    return { ref: { worktreeId, paneKey: root_pane.terminal_id, handle: root_pane.terminal_id }, paneId: root_pane.pane_id };
+    const key = scoped(session, root_pane.terminal_id);
+    return { ref: { worktreeId, paneKey: key, handle: key }, paneId: root_pane.pane_id, session };
   }
 
   return {
@@ -381,6 +428,7 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     },
 
     isReady: () => pollOk,
+    listSessions: () => sessions,
     listWorkspaces: () => workspaces,
     truncated: () => false,
 
@@ -439,7 +487,7 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
       const pane = currentPane(handle);
       if (!pane) throw new Error("terminal is gone");
       // pane read 成功时输出纯文本，失败时 stderr 是 JSON。
-      const r = await exec(["pane", "read", pane.pane_id, "--source", "recent-unwrapped", "--lines", String(maxLines)], READ_TIMEOUT_MS);
+      const r = await exec(["--session", pane.session, "pane", "read", pane.pane_id, "--source", "recent-unwrapped", "--lines", String(maxLines)], READ_TIMEOUT_MS);
       if (r.failure) throw new Error((r.stderr || r.stdout).trim().slice(0, 300) || `herdr pane read failed (${r.failure})`);
       const lines = r.stdout.split("\n");
       while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
@@ -456,8 +504,8 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
       return () => { pollHandlers.delete(handler); };
     },
 
-    async listInstalledAgents() {
-      const { manifests } = await read(["server", "agent-manifests", "--json"], manifestsSchema);
+    async listInstalledAgents(worktreeId) {
+      const { manifests } = await read(["--session", splitKey(worktreeId).session, "server", "agent-manifests", "--json"], manifestsSchema);
       const kinds = [...new Set(manifests.map((m) => m.agent))];
       const installed = await Promise.all(kinds.map(async (kind) => ((await isInstalled(kind)) ? kind : null)));
       return installed.flatMap((kind) => (kind ? [{ id: kind, name: kind }] : []));
@@ -470,14 +518,14 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     },
 
     async launchAgent(worktreeId, agent) {
-      const { ref, paneId } = await createTab(worktreeId);
+      const { ref, paneId, session } = await createTab(worktreeId);
       const name = `${agent}-${randomBytes(3).toString("hex")}`;
-      const c = await call(["agent", "start", name, "--kind", agent, "--pane", paneId], WRITE_TIMEOUT_MS);
+      const c = await call(["--session", session, "agent", "start", name, "--kind", agent, "--pane", paneId], WRITE_TIMEOUT_MS);
       // agent_not_ready：agent 起来了，但卡在启动对话框（信任目录等），交给“需要处理”卡。
       if (!c.ok && !(c.kind === "herdr" && c.code === "agent_not_ready")) {
         // 没启动成功：刚建的 tab 不留成孤儿。按 terminal_id 现查当前 pane_id 再关，不用建出来时记下的 pane_id。
-        const pane = (await peek())?.panes.find((p) => p.terminal_id === ref.paneKey);
-        if (pane) await call(["pane", "close", pane.pane_id], WRITE_TIMEOUT_MS);
+        const pane = (await peek(session))?.panes.find((p) => p.terminal_id === ref.paneKey);
+        if (pane) await call(["--session", session, "pane", "close", pane.pane_id], WRITE_TIMEOUT_MS);
         kickPoll();
         throw new Error(failureText(c));
       }
@@ -486,11 +534,12 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     },
 
     async closeTerminal(handle) {
-      const snap = await peek();
+      const { session } = splitKey(handle);
+      const snap = await peek(session);
       if (!snap) return { ok: false, reason: "not_connected", detail: "herdr snapshot failed" };
       const pane = snap.panes.find((p) => p.terminal_id === handle);
       if (!pane) return { ok: false, reason: "not_found", detail: "terminal is gone" };
-      const c = await call(["pane", "close", pane.pane_id], WRITE_TIMEOUT_MS);
+      const c = await call(["--session", session, "pane", "close", pane.pane_id], WRITE_TIMEOUT_MS);
       kickPoll();
       if (c.ok) return { ok: true };
       const detail = failureText(c);
@@ -504,26 +553,31 @@ export function createHerdrPort(options: HerdrPortOptions): HerdrPort {
     async createWorkspace(worktreeId, name) {
       // 只对快照里带 git 来源的 workspace 建 worktree：没有来源时 herdr 会按 pane 当前目录找 repo，可能落到别的仓库。
       if (!workspaces.find((w) => w.id === worktreeId)?.repoId) return { ok: false, detail: "当前 workspace 不是 git 仓库" };
-      const c = await call(["worktree", "create", "--workspace", worktreeId, "--branch", name, "--label", name, "--no-focus"], WRITE_TIMEOUT_MS);
+      const { session, id } = splitKey(worktreeId);
+      const c = await call(["--session", session, "worktree", "create", "--workspace", id, "--branch", name, "--label", name, "--no-focus"], WRITE_TIMEOUT_MS);
       kickPoll();
       if (!c.ok) return { ok: false, detail: failureText(c) };
       const parsed = createdWorkspaceSchema.safeParse(c.result);
       return parsed.success
-        ? { ok: true, worktreeId: parsed.data.workspace.workspace_id }
+        ? { ok: true, worktreeId: scoped(session, parsed.data.workspace.workspace_id) }
         : { ok: false, detail: "worktree create returned no workspace id" };
     },
 
     async readStatus() {
       let herdr: StatusSnapshot["herdr"] = null;
       let herdrError: string | null = null;
-      // status server --json 的输出没有 result 外壳。
-      const r = await exec(["status", "server", "--json"], READ_TIMEOUT_MS);
       try {
-        const s = statusSchema.parse(JSON.parse(r.stdout));
-        // server 没在跑时 status 是 not_running，version 为 null。
-        herdr = { version: s.version ?? "-", status: s.status };
-      } catch {
-        herdrError = (r.stderr.trim() || r.stdout.trim()).slice(0, 300) || "herdr status failed";
+        const names = await runningSessions();
+        if (names.length === 0) {
+          herdr = { version: "-", status: "没有在跑的 session" };
+        } else {
+          // status server --json 的输出没有 result 外壳。版本取第一个在跑的 session。
+          const r = await exec(["--session", names[0]!, "status", "server", "--json"], READ_TIMEOUT_MS);
+          const s = statusSchema.parse(JSON.parse(r.stdout));
+          herdr = { version: s.version ?? "-", status: `${names.length} 个 session 在跑：${names.join(", ")}` };
+        }
+      } catch (err) {
+        herdrError = (err instanceof Error ? err.message : String(err)).slice(0, 300) || "herdr status failed";
       }
       return {
         herdr, herdrError, pollOk, lastPollAt, truncated: false,

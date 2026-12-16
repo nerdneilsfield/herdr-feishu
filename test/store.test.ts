@@ -21,7 +21,6 @@ function binding(): NonNullable<PersistedState["binding"]> {
     bindingRevision: 3,
     pickerMessageId: "mid-1",
     pickerRevision: 2,
-    pickerWorkspaceId: "w1",
   };
 }
 
