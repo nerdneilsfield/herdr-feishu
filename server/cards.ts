@@ -214,6 +214,15 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         if (input.screen !== null) elements.push(screenBlock(input.screen, "等待画面…"));
         else elements.push(md("等待画面…"));
         if (input.startedAt !== null) elements.push(md(`已用时间：${formatDuration(Math.max(0, now() - input.startedAt))}`));
+        if (input.live !== undefined) {
+          // at 随每次写卡变化：SDK 按 value 去重，不变的话“刷新”在这张卡上只能点一次。
+          const at = input.updatedAt;
+          if (!input.live) elements.push(md("手动刷新：点“刷新”更新画面，本轮结束时自动更新。"));
+          elements.push(...actionRows([
+            button("刷新", { action: "reply_refresh", at }, "primary"),
+            button(input.live ? "改为手动刷新" : "改为实时刷新", { action: "reply_live", live: !input.live, at }),
+          ]));
+        }
       } else if (input.phase !== PHASE.ENDED) {
         elements.push(md(input.text || "暂无助手内容"));
         if (input.incomplete) elements.push(md("回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。"));

@@ -31,6 +31,8 @@ With a target bound, send plain text. The bot first answers "herdr 已受理（�
 
 The bot then sends the reply card for the turn and updates it at most once a second while the agent works. The header reads "herdr · 处理中" or "herdr · 等待处理", and the card shows the terminal title, the last 20 lines of the screen and the elapsed time. The answer does not appear word by word, because herdr gives no assistant text and no tool name: the card is a view of the screen.
 
+A reply card in progress has two buttons. **刷新** reads the screen now and updates the card. **改为手动刷新** turns automatic updates off: from then on the reply card is updated only when it is created, when you press **刷新**, and when the turn ends. The card then says "手动刷新：点“刷新”更新画面，本轮结束时自动更新。" and the button becomes **改为实时刷新**. The setting applies to every terminal and to later turns, and survives a restart. In manual mode the attention card and the "已完成" reminder are sent as usual.
+
 When the turn ends, the header becomes "herdr · 已完成" and the card shows the last 20 lines of the screen, followed by "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。". These lines include the agent CLI's own interface (input box, status bar), not only the answer. The final card appears a few seconds after the agent goes idle. The bot also sends a text message, "`<title>` · 已完成".
 
 If the agent quits or its terminal is closed during a turn, the header becomes "herdr · 已结束" with the reason "agent 已退出", and the text message says "`<title>` · agent 已退出".

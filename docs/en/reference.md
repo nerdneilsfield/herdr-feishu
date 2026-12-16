@@ -85,7 +85,7 @@ Because two sessions can have workspaces with the same name, workspaces are show
 
 | Card | When | Content and buttons |
 | --- | --- | --- |
-| Reply card, header "herdr · 处理中" or "herdr · 等待处理" | The bound agent starts working | Title, the last 20 screen lines, elapsed time. Updated at most once a second. No buttons. |
+| Reply card, header "herdr · 处理中" or "herdr · 等待处理" | The bound agent starts working | Title, the last 20 screen lines, elapsed time. With live refresh on, updated at most once a second; in manual mode only when you press "刷新" and when the turn ends, with a "手动刷新" note. Buttons: **刷新**, **改为手动刷新** (**改为实时刷新** in manual mode); the setting is global and saved. |
 | Reply card, header "herdr · 已完成" | The turn ended | The last 20 screen lines, cut at 12,000 characters with a note, and "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。". No buttons. |
 | Reply card, header "herdr · 已结束" | The agent quit or its terminal closed | The reason "agent 已退出". |
 | "herdr · 需要处理" | A terminal's agent is blocked on an approval or question | The terminal screen and these buttons: **1**, **2**, **3**, **4**, **↑**, **↓**, **Tab**, **Enter**, **y**, **n**, **Esc**. |

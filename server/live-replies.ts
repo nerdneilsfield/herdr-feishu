@@ -67,6 +67,8 @@ export function createLiveReplies(deps: {
   onTurnSettled(scope: BindingScope): void;
   /** 绑定终端的 agent 行消失。session 在这里清掉它的队列并告诉用户。 */
   onAgentLeft(scope: BindingScope): void;
+  /** 初始是否实时刷新，默认 true。 */
+  live?: boolean;
   now?: () => number;
 }): LiveReplies {
   const { herdr, feishu, cards } = deps;
@@ -92,6 +94,7 @@ export function createLiveReplies(deps: {
     });
 
   let scope: BindingScope | null = null;
+  let live = deps.live ?? true;
   let version = 0;
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -134,8 +137,10 @@ export function createLiveReplies(deps: {
 
   // ---- 回复卡的写入 ----
 
-  function paint(t: Turn): void {
+  /** 手动刷新时只有 force 的写入（建卡、点“刷新”、切换模式）才落到卡上；view 照常跟着状态走。 */
+  function paint(t: Turn, force = false): void {
     if (t.creationFailed || t.sealed) return;
+    if (!live && !force) return;
     t.pending = { version, view: t.view };
     drainWrite(t);
   }
@@ -192,25 +197,26 @@ export function createLiveReplies(deps: {
     const startedAt = next.stateStartedAt ?? now();
     const t: Turn = {
       sealed: false, messageId: null, startedAt, write: Promise.resolve(), writing: false, pending: null, creationFailed: false,
-      view: { title: next.title, phase: phaseOf(next), updatedAt: now(), startedAt, text: "", incomplete: false, tool: next.tool, screen: null },
+      view: { title: next.title, phase: phaseOf(next), updatedAt: now(), startedAt, text: "", incomplete: false, tool: next.tool, screen: null, live },
     };
     turn = t;
-    paint(t);
-    void refreshScreen();
+    paint(t, true);
+    void refreshScreen(true);
   }
 
-  /** 读一次画面，内容变了才重画。 */
-  async function refreshScreen(): Promise<void> {
+  /** 读一次画面，内容变了才重画。force：点了“刷新”或刚建卡，不看模式和状态，画面没变也重画。 */
+  async function refreshScreen(force = false): Promise<void> {
     const s = scope;
     const t = turn;
-    if (closed || !s || !t || t.sealed || reading || row?.state !== "working" || !herdr.isReady()) return;
+    if (closed || !s || !t || t.sealed || reading || !herdr.isReady()) return;
+    if (!force && (!live || row?.state !== "working")) return;
     const v = version;
     reading = true;
     try {
       const screen = await herdr.readScreen(s.target.handle, SCREEN_LINES);
-      if (!valid(v) || turn !== t || t.sealed || sameScreen(screen, t.view.screen)) return;
+      if (!valid(v) || turn !== t || t.sealed || (!force && sameScreen(screen, t.view.screen))) return;
       t.view = { ...t.view, screen, updatedAt: now() };
-      paint(t);
+      paint(t, force);
     } catch (err) {
       logError("live.screen.failed", err, { paneKey: idHint(s.target.paneKey) });
     } finally {
@@ -502,6 +508,22 @@ export function createLiveReplies(deps: {
       card.screen = screen;
       card.seq += 1;
       await writeAttention(card);
+    },
+
+    setLive(next) {
+      live = next;
+      const t = turn;
+      if (closed || !t || t.sealed) return;
+      t.view = { ...t.view, live, updatedAt: now() };
+      paint(t, true);
+      if (live) void refreshScreen();
+    },
+
+    refreshReply(messageId) {
+      const t = turn;
+      if (closed || !t || t.sealed || t.messageId !== messageId) return false;
+      void refreshScreen(true);
+      return true;
     },
 
     close() {

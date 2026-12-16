@@ -1,6 +1,6 @@
 {
   "name": "herdr-feishu",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Drive herdr agents from a private Feishu/Lark chat.",
   "type": "module",
   "license": "MIT",

@@ -164,6 +164,8 @@ export interface ReplyView {
   tool: { name: string; input: string | null } | null;
   /** 终端画面尾部；还没读过画面时为 null。 */
   screen: string[] | null;
+  /** 进行中的回复卡才有：当前是否实时刷新。有它时卡上带“刷新”和切换按钮。 */
+  live?: boolean;
 }
 
 /**
@@ -189,6 +191,10 @@ export interface LiveReplies {
    * （或过期/被换掉时）完成。session 在卡片回调里 await 它。
    */
   refreshAttention(scope: BindingScope): Promise<void>;
+  /** 切换实时刷新：关掉后进行中的回复卡只在建卡、点“刷新”和轮次结束时更新。 */
+  setLive(live: boolean): void;
+  /** 回复卡上的“刷新”：messageId 是本轮进行中的回复卡时重读画面并更新，返回 true；否则返回 false。 */
+  refreshReply(messageId: string): boolean;
   close(): void;
 }
 
@@ -304,6 +310,8 @@ export interface PersistedState {
    * queue：等本轮结束后再发。持久化，重启后保持用户的选择。
    */
   sendBehavior: SendBehavior;
+  /** 回复卡是否实时刷新；false 时只在点“刷新”和轮次结束时更新。全局，持久化。 */
+  liveRefresh: boolean;
   /** 后台 shell 任务，最新在后。进程与本进程解耦，记录持久化，重启后继续跟进。 */
   shellJobs: ShellJob[];
   /** 等待二次确认的命令；同一时刻最多一条。 */
@@ -393,6 +401,7 @@ export function emptyState(): PersistedState {
     queue: {},
     inFlight: {},
     sendBehavior: "queue",
+    liveRefresh: true,
     shellJobs: [],
     shellPending: null,
   };
@@ -504,6 +513,8 @@ export interface CardBuilders {
 export type CardAction =
   | { action: "navigate"; destination: "sessions" | "status" | "overview" | "history" | "help" | "commands" }
   | { action: "history_page"; latest: boolean }
+  | { action: "reply_refresh" }
+  | { action: "reply_live"; live: boolean }
   | { action: "select_session"; session: string; pickerRevision: number }
   | { action: "back_sessions"; pickerRevision: number }
   | { action: "select_workspace"; workspaceId: string; pickerRevision: number }

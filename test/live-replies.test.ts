@@ -64,6 +64,34 @@ describe("回复卡", () => {
     expect(t.settled).toHaveBeenCalledTimes(1);
   });
 
+  it("手动刷新：画面变了也不写卡，点“刷新”才写；轮次结束照常写最终卡", async () => {
+    const t = setup();
+    t.cycle(0, row("working", 100));
+    await flush();
+    t.live.setLive(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(t.lastReply()).toMatchObject({ live: false });
+    const writes = () => t.feishu.sendCard.mock.calls.length + t.feishu.updateCard.mock.calls.length;
+    const before = writes();
+    t.herdr.screen = ["changed"];
+    t.cycle(1_500);
+    await flush();
+    t.cycle(3_000);
+    await flush();
+    expect(writes()).toBe(before);
+    expect(t.live.refreshReply("msg-other")).toBe(false);
+    expect(t.live.refreshReply("msg-1")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(t.lastReply()).toMatchObject({ screen: ["changed"], live: false });
+    t.herdr.screen = ["最终答案"];
+    t.cycle(5_000, row("done", 5_000));
+    await flush();
+    expect(t.lastReply()).toMatchObject({ phase: PHASE.DONE, text: "最终答案" });
+    expect(t.live.refreshReply("msg-1")).toBe(false);
+  });
+
   it("进行中画面变了才重画", async () => {
     const t = setup();
     t.cycle(0, row("working", 100));
