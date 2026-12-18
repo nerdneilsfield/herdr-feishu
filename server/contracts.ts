@@ -453,6 +453,7 @@ export interface FeishuPort {
 export interface CardBuilders {
   reply(input: ReplyView): FeishuCard;
   help(input: { commands: boolean }): FeishuCard;
+  queue(input: { text: string; behavior: SendBehavior; labels: Record<SendBehavior, string> }): FeishuCard;
   /** 终端历史：screen 是终端画面尾部。 */
   history(input: { terminal: TerminalSummary; workspace: WorkspaceSummary | null; messages: HistoryMessage[]; hasOlder: boolean; screen: string[] | null }): FeishuCard;
   /** 一屏状态：herdr、宿主机、全部 workspace 与 agent。不改变绑定。 */
@@ -511,7 +512,8 @@ export interface CardBuilders {
 // value 里的 paneKey / stateStartedAt / revision 只是待校验的指示，不是信任凭据。
 
 export type CardAction =
-  | { action: "navigate"; destination: "sessions" | "status" | "overview" | "history" | "help" | "commands" }
+  | { action: "set_behavior"; behavior: SendBehavior }
+  | { action: "navigate"; destination: "sessions" | "status" | "overview" | "history" | "help" | "commands" | "queue" }
   | { action: "history_page"; latest: boolean }
   | { action: "reply_refresh" }
   | { action: "reply_live"; live: boolean }
@@ -548,7 +550,7 @@ export interface IncomingCardAction {
 /** 卡片点击的同步响应：必须在 3 秒内由 channel.ts 返回，耗时工作放后台。 */
 export type ToastType = "success" | "info" | "error" | "warning" | "loading";
 // type 而非 interface：SDK 的 CardActionResponse 是 Record<string, unknown>，interface 没有索引签名，赋不过去。
-export type CardResponse = { toast: { type: ToastType; content: string } };
+export type CardResponse = { card?: { type: "raw"; data: FeishuCard }; toast: { type: ToastType; content: string } };
 
 // ───────── 配置（index.server.ts 读取后注入）─────────
 

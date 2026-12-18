@@ -63,7 +63,7 @@ A command with extra arguments gets a usage reply, for example "用法：/help",
 
 ## Cards and buttons
 
-All cards come from the bot and use Feishu card schema 2.0. Card titles start with "herdr · ". A navigation row at the bottom of most cards has **选择终端**, **总览**, **状态**, **历史** and **命令说明** (the card's own entry is left out; on the command list card the last button is **帮助**).
+Cards use Feishu schema 2.0. **返回帮助** opens the two-column menu. Picking, refreshing and going back all update the same card.
 
 ### Picking
 
@@ -86,14 +86,14 @@ Because two sessions can have workspaces with the same name, workspaces are show
 | Card | When | Content and buttons |
 | --- | --- | --- |
 | Reply card, header "herdr · 处理中" or "herdr · 等待处理" | The bound agent starts working | Title, the last 20 screen lines, elapsed time. With live refresh on, updated at most once a second; in manual mode only when you press "刷新" and when the turn ends, with a "手动刷新" note. Buttons: **刷新**, **改为手动刷新** (**改为实时刷新** in manual mode); the setting is global and saved. |
-| Reply card, header "herdr · 已完成" | The turn ended | The last 20 screen lines, cut at 12,000 characters with a note, and "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。". No buttons. |
+| Reply card, header "herdr · 已完成" | The turn ended | The last 20 screen lines, up to the last 12,000 characters, and "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。". No buttons. |
 | Reply card, header "herdr · 已结束" | The agent quit or its terminal closed | The reason "agent 已退出". |
 | "herdr · 需要处理" | A terminal's agent is blocked on an approval or question | The terminal screen and these buttons: **1**, **2**, **3**, **4**, **↑**, **↓**, **Tab**, **Enter**, **y**, **n**, **Esc**. |
 | "herdr · 需要处理（已过期）" | The prompt changed after the card was sent | The same card without buttons. |
 
 Terminal keys are sent to the terminal as they are, with `herdr pane send-keys`. Before each key, herdr-feishu checks that the terminal still shows the same prompt. If not, the click gets "提示已变化，请看最新的卡" and nothing is sent. Other toasts: "已发送", "按键结果不确定，请看终端", "终端已不存在，按键未发送", "herdr 未连接，按键未发送", "核对失败，按键未发送，请稍后再按", "提示已变化，按键未发送，请看最新的卡", "herdr 拒绝了这次按键", "这个终端已不是当前绑定，未发送", "正在切换终端，请稍后再按".
 
-When a turn ends, the bot also sends a short text, "`<title>` · 已完成". If the reply card could not be updated, the text carries the answer. When the agent quits, the text is "`<title>` · agent 已退出".
+Updating an existing reply card also sends "`<title>` · 已完成". A new completion card is its own alert. If writing the card fails, the alert includes the screen tail.
 
 ### Terminals you are not bound to
 
@@ -108,7 +108,7 @@ They are sent only after the bot knows your chat, that is, once a binding record
 
 | Card | Content | Buttons |
 | --- | --- | --- |
-| "herdr · 帮助" and "herdr · 命令说明" | A short guide, and the command list. | Navigation row |
+| "herdr · 帮助" | Two-column menu. Change busy behavior under **消息队列**. | Terminal picker, status, screen, overview, queue and commands |
 | "herdr · 状态" | The `/overview` content. | **刷新**, **选择终端**, navigation row |
 | "herdr · 终端历史（摘录）" | The last 40 screen lines. | Navigation row |
 | "herdr · 确认执行" | A dangerous `/shell` command, with the reason, the command and the directory. | **执行**, **取消** |

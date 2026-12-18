@@ -33,7 +33,9 @@ function collectButtons(card: Record<string, unknown>): Array<Record<string, unk
 /** 飞书 2.0 回调值在 behaviors 里；按钮顶层 value 不会回到 card.action.trigger。 */
 function callbackValue(button: Record<string, unknown>): Record<string, unknown> {
   const behaviors = button["behaviors"] as Array<Record<string, unknown>>;
-  return (behaviors.find((b) => b["type"] === "callback")?.["value"] ?? {}) as Record<string, unknown>;
+  const { revision, ...value } = (behaviors.find((b) => b["type"] === "callback")?.["value"] ?? {}) as Record<string, unknown>;
+  expect(revision).toEqual(expect.any(Number));
+  return value;
 }
 
 const labels = (card: Record<string, unknown>): string[] => collectButtons(card).map((b) => (b["text"] as { content: string }).content);
@@ -215,10 +217,12 @@ describe("启动 agent 卡", () => {
     expect(callbackValue(collectButtons(card).find((b) => callbackValue(b)["action"] === "back_workspaces")!)).toEqual({ action: "back_workspaces", pickerRevision: 5, session: "" });
   });
 
-  test("刷新按钮带 workspaceId：旧卡刷新也留在这个 workspace 的终端列表", () => {
+  test("刷新重读 agent 列表，返回终端回到当前 workspace", () => {
     const card = builders.agentPicker({ workspace: workspace(), agents, pickerRevision: 5 });
-    const refresh = collectButtons(card).map(callbackValue).find((v) => v["action"] === "refresh_agents");
-    expect(refresh).toEqual({ action: "refresh_agents", pickerRevision: 5, workspaceId: "r1::/tmp/proj", session: "" });
+    expect(collectButtons(card).map(callbackValue)).toEqual(expect.arrayContaining([
+      { action: "launch_agent", pickerRevision: 5, worktreeId: "r1::/tmp/proj" },
+      { action: "select_workspace", pickerRevision: 5, workspaceId: "r1::/tmp/proj" },
+    ]));
   });
 
   test("一个 agent CLI 都没登记时明说", () => {
@@ -305,12 +309,24 @@ describe("回复卡", () => {
     });
     expect(blocks(card)).toEqual([
       "**修复登录回调丢失**",
-      "工具：Bash · sleep 25; echo T1-LONG",
       "```\n  125 egg\n  ⎿  running\n```",
       "已用时间：1 分钟",
       "最近更新：2 分钟前",
     ]);
+    expect(card.body).toMatchObject({ elements: expect.arrayContaining([expect.objectContaining({
+      tag: "collapsible_panel", expanded: false, header: expect.objectContaining({ title: { tag: "plain_text", content: "工具：Bash" } }),
+    })]) });
+    expect(JSON.stringify(card)).toContain("sleep 25");
     expect(header(card)).toEqual({ title: "herdr · 正在使用工具", template: "blue" });
+  });
+
+  test("长画面折叠前文，末行可见，终端中的围栏不能截断代码块", () => {
+    const card = builders.reply({ ...reply(), screen: ["首行", "x".repeat(1500), "```", "最后一行"] });
+    expect(JSON.stringify(card)).toContain("collapsible_panel");
+    expect(JSON.stringify(card)).toContain("首行");
+    expect(collectMarkdown(card)).not.toContain("首行");
+    expect(collectMarkdown(card)).toContain("最后一行");
+    expect(collectMarkdown(card).match(/```/g)).toHaveLength(2);
   });
 
   test("还没读到画面时说等待画面；有原因时跟在标题后面", () => {
@@ -328,7 +344,7 @@ describe("回复卡", () => {
     expect(blocks(final)).toEqual(["**T**", "最终答案", "最近更新：刚刚"]);
     expect(header(final).template).toBe("green");
     const partial = createCardBuilders(() => NOW).reply({ title: "T", phase: "已完成", updatedAt: NOW, startedAt: null, text: "  ⎿  Interrupted", incomplete: true, tool: null, screen: null });
-    expect(blocks(partial)).toEqual(["**T**", "  ⎿  Interrupted", "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。", "最近更新：刚刚"]);
+    expect(blocks(partial)).toEqual(["**T**", "```\n  ⎿  Interrupted\n```", "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。", "最近更新：刚刚"]);
     expect(blocks(createCardBuilders(() => NOW).reply({ title: "T", phase: "已完成", updatedAt: NOW, startedAt: null, text: "", incomplete: false, tool: null, screen: null }))[1]).toBe("暂无助手内容");
     expect(header(createCardBuilders(() => NOW).reply({ ...reply(), phase: "没见过的阶段" })).template).toBe("grey");
   });
@@ -385,12 +401,25 @@ describe("历史、帮助、当前终端", () => {
       .toContainEqual({ latest: true, action: "history_page" });
   });
 
+  test("同一消息重复渲染时，长 ID 前的 SDK 去重键也会变化", () => {
+    const render = () => builders.herdrSessionPicker({
+      sessions: ["s".repeat(160)], workspaces: [], page: 0, pickerRevision: 1, currentSession: null, connected: true,
+    });
+    const keys = [render(), render()].flatMap(card => collectButtons(card).map(b => {
+      const [{ value }] = b.behaviors as [{ value: object }];
+      expect(Object.keys(value)[0]).toBe("revision");
+      return JSON.stringify(value).slice(0, 128);
+    }));
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
   test("帮助卡的命令说明和本地导航", () => {
     expect(collectButtons(builders.help({ commands: false })).map(callbackValue)).toEqual([
       { action: "navigate", destination: "sessions" },
-      { action: "navigate", destination: "overview" },
       { action: "navigate", destination: "status" },
       { action: "navigate", destination: "history" },
+      { action: "navigate", destination: "overview" },
+      { action: "navigate", destination: "queue" },
       { action: "navigate", destination: "commands" },
     ]);
     const commands = blocks(builders.help({ commands: true })).find((c) => c.includes("/history more"))!;

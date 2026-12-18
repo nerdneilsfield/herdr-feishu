@@ -30,7 +30,8 @@ const FAILED_RESPONSE: CardResponse = {
 
 // value 里的 seq 等多余字段会被 zod 默认 strip，只留下契约字段。
 const cardActionSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("navigate"), destination: z.enum(["sessions", "status", "overview", "history", "help", "commands"]) }),
+  z.object({ action: z.literal("set_behavior"), behavior: z.enum(["queue", "steer", "interrupt"]) }),
+  z.object({ action: z.literal("navigate"), destination: z.enum(["sessions", "status", "overview", "history", "help", "commands", "queue"]) }),
   z.object({ action: z.literal("history_page"), latest: z.boolean() }),
   z.object({ action: z.literal("reply_refresh") }),
   z.object({ action: z.literal("reply_live"), live: z.boolean() }),
@@ -173,7 +174,10 @@ export function createFeishuChannel(
 
   async function onCardAction(evt: CardActionEvent): Promise<CardResponse> {
     logInfo("feishu.card.action.received", { messageId: evt.messageId, operatorId: idHint(evt.operator.openId) });
-    const parsed = cardActionSchema.safeParse(evt.action.value);
+    const { tag, name, option, value } = evt.action;
+    const parsed = cardActionSchema.safeParse(tag === "select_static" && name === "send_behavior"
+      ? { action: "set_behavior", behavior: option }
+      : value);
     if (!parsed.success) {
       logInfo("feishu.card.action.rejected", { messageId: evt.messageId, reason: "invalid_action" });
       return INVALID_RESPONSE;
@@ -187,13 +191,17 @@ export function createFeishuChannel(
       chatId: evt.chatId,
       action: parsed.data,
     };
-    return withMessageLog(evt.messageId, () => raceWithLoading(session.handleCardAction(incoming), evt.messageId));
+    return withMessageLog(evt.messageId, () => raceWithLoading(session.handleCardAction(incoming), evt.messageId, evt.chatId));
   }
 
   // start() 先赋值再注册回调。
   let session: SessionController;
 
-  function raceWithLoading(pending: Promise<CardResponse>, messageId: string): Promise<CardResponse> {
+  // 用户已在同卡导航时，不用超时操作的迟到结果覆盖新页面。
+  const deferred = new Map<string, Promise<CardResponse>>();
+
+  function raceWithLoading(pending: Promise<CardResponse>, messageId: string, chatId: string): Promise<CardResponse> {
+    deferred.delete(messageId);
     // safe 永不 reject：session 抛错记为失败 toast；超时后后台继续，不取消。
     const safe = pending.then(
       (res) => res,
@@ -207,6 +215,13 @@ export function createFeishuChannel(
       timer = setTimeout(() => {
         logInfo("feishu.card.action.timeout", { messageId, timeoutMs: CARD_ACTION_TIMEOUT_MS });
         resolve(LOADING_RESPONSE);
+        deferred.set(messageId, safe);
+        void safe.then(async ({ card, toast }) => {
+          if (deferred.get(messageId) !== safe) return;
+          deferred.delete(messageId);
+          if (card) await port.updateCard(messageId, card.data);
+          else if (toast.type === "error" || toast.type === "warning") await port.sendText(chatId, toast.content);
+        }).catch((err: unknown) => logError("feishu.card.deferred.failed", err, { messageId }));
       }, CARD_ACTION_TIMEOUT_MS);
     });
     return Promise.race([safe, timeout]).then((res) => {

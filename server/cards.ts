@@ -49,6 +49,9 @@ function md(content: string): Record<string, unknown> {
   return { tag: "markdown", content };
 }
 
+// SDK 只取序列化 value 的前 128 字符。每个按钮都要在长路径之前区分。
+let revision = Date.now();
+
 function button(
   content: string,
   value: Record<string, unknown>,
@@ -61,7 +64,7 @@ function button(
     text: { tag: "plain_text", content },
     type,
     width: "fill",
-    behaviors: [{ type: "callback", value }],
+    behaviors: [{ type: "callback", value: { revision: ++revision, ...value } }],
   };
 }
 
@@ -82,22 +85,16 @@ function actionRows(buttons: Array<Record<string, unknown>>): Array<Record<strin
   return rows;
 }
 
-type NavigationDestination = "sessions" | "status" | "overview" | "history" | "help" | "commands";
+type NavigationDestination = "sessions" | "status" | "overview" | "history" | "help" | "commands" | "queue";
 
-/** 本地导航行。不挂当前卡自己的入口：点了只会再发一张同样的卡。命令说明卡以「帮助」返回。 */
+function nav(label: string, destination: NavigationDestination, primary = false) {
+  return button(label, { action: "navigate", destination }, primary ? "primary" : "default");
+}
+
 function navigation(current: NavigationDestination): Array<Record<string, unknown>> {
-  const entries: Array<[string, NavigationDestination]> = [
-    ["选择终端", "sessions"],
-    ["总览", "overview"],
-    ["状态", "status"],
-    ["历史", "history"],
-    [current === "commands" ? "帮助" : "命令说明", current === "commands" ? "help" : "commands"],
-  ];
-  return actionRows(
-    entries
-      .filter(([, destination]) => destination !== current)
-      .map(([label, destination]) => button(label, { action: "navigate", destination })),
-  );
+  if (current === "sessions") return actionRows([nav("返回帮助", "help")]);
+  return actionRows([nav("刷新", current), nav("返回帮助", "help"),
+    nav("选择终端", "sessions"), current === "history" ? nav("状态", "status") : nav("终端画面", "history")]);
 }
 
 function oneLine(s: string): string {
@@ -154,7 +151,29 @@ function splitRow(content: Record<string, unknown>, action: Record<string, unkno
 function screenBlock(screen: string[], empty: string): Record<string, unknown> {
   const lines = screen.map((line) => line.replace(/\s+$/, ""));
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines.length === 0 ? md(empty) : md(`\`\`\`\n${lines.join("\n")}\n\`\`\``);
+  return lines.length === 0 ? md(empty) : md(`\`\`\`\n${lines.join("\n").replaceAll("```", "``\u200b`")}\n\`\`\``);
+}
+
+function details(content: string, elements: Record<string, unknown>[]) {
+  return {
+    tag: "collapsible_panel", expanded: false,
+    header: {
+      title: { tag: "plain_text", content },
+      icon: { tag: "standard_icon", token: "down-small-ccm_outlined", size: "14px 14px" },
+      icon_position: "right", icon_expanded_angle: -180,
+    },
+    elements,
+  };
+}
+
+// 保留最新输出在首屏，折叠之前的上下文。单行很长时也按字符切开。
+function outputBlocks(text: string, empty: string, visibleLines = 8) {
+  const tail = text.trimEnd().slice(-12000);
+  const lines = tail.split("\n");
+  const last = lines.slice(-visibleLines).join("\n").slice(-1200);
+  const earlier = tail.slice(0, tail.length - last.length).trimEnd();
+  const visible = screenBlock(last.split("\n"), empty);
+  return earlier ? [details("展开前文", [screenBlock(earlier.split("\n"), empty)]), visible] : [visible];
 }
 
 /** 一行里 agent 种类加状态；句柄还没签发、或者 agent 还没报到的终端只能看，不能发。 */
@@ -208,23 +227,23 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         // 进行中没有可靠的正文：对话记录里最新的一条可能属于上一轮。给当前工具和画面。
         if (input.text) elements.push(md(input.text));
         if (input.tool) {
-          const inputText = input.tool.input ? ` · ${oneLine(input.tool.input).slice(0, 200)}` : "";
-          elements.push(md(`工具：${oneLine(input.tool.name)}${inputText}`));
+          const label = `工具：${oneLine(input.tool.name)}`;
+          elements.push(input.tool.input
+            ? details(label, [screenBlock(input.tool.input.slice(0, 1000).split("\n"), "")])
+            : md(label));
         }
-        if (input.screen !== null) elements.push(screenBlock(input.screen, "等待画面…"));
-        else elements.push(md("等待画面…"));
+        elements.push(...outputBlocks(input.screen?.join("\n") ?? "", "等待画面…", 5));
         if (input.startedAt !== null) elements.push(md(`已用时间：${formatDuration(Math.max(0, now() - input.startedAt))}`));
         if (input.live !== undefined) {
-          // at 随每次写卡变化：SDK 按 value 去重，不变的话“刷新”在这张卡上只能点一次。
-          const at = input.updatedAt;
           if (!input.live) elements.push(md("手动刷新：点“刷新”更新画面，本轮结束时自动更新。"));
           elements.push(...actionRows([
-            button("刷新", { action: "reply_refresh", at }, "primary"),
-            button(input.live ? "改为手动刷新" : "改为实时刷新", { action: "reply_live", live: !input.live, at }),
+            button("刷新", { action: "reply_refresh" }, "primary"),
+            button(input.live ? "改为手动刷新" : "改为实时刷新", { action: "reply_live", live: !input.live }),
           ]));
         }
       } else if (input.phase !== PHASE.ENDED) {
-        elements.push(md(input.text || "暂无助手内容"));
+        if (input.incomplete) elements.push(...outputBlocks(input.text, "暂无助手内容"));
+        else elements.push(md(input.text || "暂无助手内容"));
         if (input.incomplete) elements.push(md("回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。"));
       }
       // 时间放到末尾：它不决定用户下一步做什么，不该占第一屏。
@@ -238,13 +257,36 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         body: { elements },
       };
     },
+    queue({ text, behavior, labels }) {
+      return {
+        schema: SCHEMA,
+        header: { title: { tag: "plain_text", content: "herdr · 消息队列" }, template: "grey" },
+        body: { elements: [
+          md(text),
+          md("**终端忙时，如何处理新消息？**"),
+          {
+            tag: "select_static", name: "send_behavior", width: "fill", initial_option: behavior,
+            options: Object.entries(labels).map(([value, content]) => ({ value, text: { tag: "plain_text", content } })),
+            behaviors: [{ type: "callback", value: { revision: ++revision, action: "set_behavior" } }],
+          },
+          ...navigation("queue"),
+        ] },
+      };
+    },
     help({ commands }) {
+      const home = [
+        md("**终端** · 绑定后，普通文字会发送到当前终端。"),
+        ...actionRows([nav("选择终端", "sessions", true), nav("当前状态", "status")]),
+        md("**查看与管理**"),
+        ...actionRows([nav("终端画面", "history"), nav("运行总览", "overview"),
+          nav("消息队列", "queue"), nav("命令说明", "commands")]),
+      ];
       return {
         schema: SCHEMA,
         header: { title: { tag: "plain_text", content: commands ? "herdr · 命令说明" : "herdr · 帮助" }, template: "grey" },
-        body: { elements: [
+        body: { elements: !commands ? home : [
           // 一个块里写成列表：每个命令单独成块会在段落间拉出多余间距。
-          ...(commands ? [md([
+          md([
             "`/help` 打开帮助",
             "`/sessions` 选择终端",
             "`/close` 关闭当前终端",
@@ -254,11 +296,10 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
             "`/behavior` 查看或切换忙时处置方式",
             "`/queue` 查看排队中的消息",
             "`/shell` 在宿主机上跑命令",
-            "`/history` 最近历史",
-            "`/history more` 更早历史",
-          ].join("\n"))] : []),
-          md("选择下方操作。绑定后，普通文字会发送到当前终端。"),
-          ...navigation(commands ? "commands" : "help"),
+            "`/history` 查看终端画面",
+            "`/history more` herdr 不提供更早记录",
+          ].join("\n")),
+          ...actionRows([nav("选择终端", "sessions"), nav("返回帮助", "help")]),
         ] },
       };
     },
@@ -267,7 +308,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       const elements: Array<Record<string, unknown>> = [md(`**${displayTitle(terminal.title, "当前终端")}**\n${terminalMeta(terminal)}${where}`)];
       if (screen !== null) {
         elements.push(md("读不到对话记录，下面是终端画面的尾部。"));
-        elements.push(screenBlock(screen, "（没有画面内容）"));
+        elements.push(...outputBlocks(screen.join("\n"), "（没有画面内容）"));
       }
       elements.push(...messageElements(messages));
       if (screen === null && !messages.length) elements.push(md("最近的对话记录里没有用户或助手消息。"));
@@ -339,10 +380,6 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       else if (agents.length === 0) elements.push(md("目前没有打开的 agent。"));
       if (boundChatId === null) elements.push(md("尚未绑定终端；选择终端后才能发消息。"));
 
-      elements.push(...actionRows([
-        button("刷新", { action: "navigate", destination: "overview" }, "primary"),
-        button("选择终端", { action: "navigate", destination: "sessions" }),
-      ]));
       elements.push(...navigation("overview"));
       // 有问题才用醒目色：待处理、herdr 读不到、轮询失败都算。
       const degraded = herdr === null || !pollOk;
@@ -374,7 +411,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
         body: { elements: [
           md(`**${state}** · ${duration} · \`${oneLine(job.cwd)}\``),
           md(`\`\`\`\n${job.command}\n\`\`\``),
-          md(`\`\`\`\n${body}\n\`\`\``),
+          ...outputBlocks(body, "（没有输出）"),
           ...(running ? [] : [md(`完整日志：\`${job.logPath}\``)]),
         ] },
       };
@@ -428,7 +465,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       const pager: Array<Record<string, unknown>> = [];
       if (safePage > 0) pager.push(button("上一页", { action: "page_agents", page: safePage - 1, pickerRevision }));
       if (safePage < totalPages - 1) pager.push(button("下一页", { action: "page_agents", page: safePage + 1, pickerRevision }));
-      pager.push(button("刷新", { action: "refresh_agents", pickerRevision }));
+      pager.push(button("刷新", { action: "page_agents", page: safePage, pickerRevision }));
       if (totalPages > 1) elements.push(md(`第 ${safePage + 1}/${totalPages} 页`));
       elements.push(...actionRows(pager));
       elements.push(...navigation("sessions"));
@@ -475,7 +512,7 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       if (safePage > 0) pager.push(button("上一页", { action: "page_agents", page: safePage - 1, pickerRevision, session }));
       if (safePage < totalPages - 1) pager.push(button("下一页", { action: "page_agents", page: safePage + 1, pickerRevision, session }));
       pager.push(button("返回 session", { action: "back_sessions", pickerRevision }));
-      pager.push(button("刷新", { action: "refresh_agents", pickerRevision, session }));
+      pager.push(button("刷新", { action: "page_agents", page: safePage, pickerRevision, session }));
       if (totalPages > 1) elements.push(md(`第 ${safePage + 1}/${totalPages} 页`));
       elements.push(...actionRows(pager));
       elements.push(...navigation("sessions"));
@@ -543,9 +580,12 @@ export function createCardBuilders(now: () => number = Date.now): CardBuilders {
       }
       elements.push(...actionRows([
         button("返回 workspace", { action: "back_workspaces", pickerRevision, session: workspace.session }),
-        button("刷新", { action: "refresh_agents", pickerRevision, workspaceId: workspace.id, session: workspace.session }),
+        button("返回终端", { action: "select_workspace", pickerRevision, workspaceId: workspace.id }),
       ]));
-      elements.push(...navigation("sessions"));
+      elements.push(...actionRows([
+        button("刷新", { action: "launch_agent", pickerRevision, worktreeId: workspace.id }),
+        nav("返回帮助", "help"),
+      ]));
       return {
         schema: SCHEMA,
         header: { title: { tag: "plain_text", content: "herdr · 启动 agent" }, template: "grey" },

@@ -228,29 +228,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return state.binding === null || state.binding.chatId === chatId;
   }
 
-  /** 把一张已有的卡改成给定内容；失败只发一句文字。 */
-  async function paintCard(chatId: string, messageId: string, card: FeishuCard, failText: string): Promise<boolean> {
-    if (closed) return false;
-    try {
-      await feishu.updateCard(messageId, card);
-      return true;
-    } catch (err) {
-      logErr(`updateCard ${short(messageId)}`, err);
-      await safeSendText(chatId, failText);
-      return false;
-    }
-  }
-
-  /** 选择卡画在哪张卡上，这张卡就成为当前选择卡。它停在哪一层由卡上按钮自己带着。 */
-  async function rememberPicker(messageId: string): Promise<void> {
-    const binding = state.binding;
-    if (!binding) return;
-    state.binding = { ...binding, pickerMessageId: messageId };
-    try {
-      await enqueueSave();
-    } catch (err) {
-      logErr("save picker level", err);
-    }
+  function raw(data: FeishuCard | string): CardResponse {
+    if (typeof data === "string") return toast("warning", data);
+    return { ...toast("success", "已更新"), card: { type: "raw", data } };
   }
 
   /** 第一层：herdr session 列表。 */
@@ -278,6 +258,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       logErr(`sendCard to ${short(chatId)}`, err);
       return;
     }
+    await rememberPicker(chatId, messageId, nextRev);
+  }
+
+  async function rememberPicker(chatId: string, messageId: string, nextRev: number): Promise<void> {
     if (closed) return;
     state.binding = {
       chatId: state.binding?.chatId ?? chatId,
@@ -285,7 +269,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       target: state.binding?.target ?? null,
       bindingRevision: state.binding?.bindingRevision ?? 0,
       pickerMessageId: messageId,
-      pickerRevision: nextRev,
+      pickerRevision: Math.max(nextRev, state.binding?.pickerRevision ?? 0),
     };
     try {
       await enqueueSave();
@@ -294,20 +278,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   }
 
-  /** 第一层：把点的那张卡画成 herdr session 列表（返回、刷新、翻页）。 */
-  async function paintHerdrSessionPicker(chatId: string, messageId: string, page: number, rev: number): Promise<void> {
-    const painted = await paintCard(chatId, messageId, herdrSessionCard(page, rev), "刷新失败：卡片更新失败");
-    if (painted) await rememberPicker(messageId);
-  }
-
-  /** 第二层：把点的那张卡画成某个 session 里的 workspace 列表。session 已经不在跑了就回到 session 列表。 */
-  async function paintWorkspacePicker(chatId: string, messageId: string, session: string, page: number, rev: number): Promise<void> {
+  /** 第二层：session 已退出时返回第一层。 */
+  function workspaceCard(session: string, page: number, rev: number): FeishuCard {
     const connected = herdr.isReady();
     if (connected && !herdr.listSessions().includes(session)) {
-      await paintHerdrSessionPicker(chatId, messageId, 0, rev);
-      return;
+      return herdrSessionCard(0, rev);
     }
-    const painted = await paintCard(chatId, messageId, cards.workspacePicker({
+    return cards.workspacePicker({
       session,
       workspaces: connected ? herdr.listWorkspaces().filter((w) => w.session === session) : [],
       page,
@@ -315,104 +292,79 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       currentWorktreeId: state.binding?.target?.worktreeId ?? null,
       connected,
       truncated: herdr.truncated(),
-    }), "刷新失败：卡片更新失败");
-    if (painted) await rememberPicker(messageId);
+    });
   }
 
-  /**
-   * 第三层：把点的那张卡画成某个 workspace 下的终端列表。要读一次终端列表，
-   * 所以在后台跑，不在 3 秒的卡片回调里等它。
-   */
-  async function paintSessionPicker(chatId: string, workspaceId: string, messageId: string, rev: number): Promise<void> {
-    const workspace = herdr.isReady() ? herdr.listWorkspaces().find((w) => w.id === workspaceId) ?? null : null;
-    if (!workspace) {
-      await safeSendText(chatId, herdr.isReady() ? "这个 workspace 已不可用，请重新打开选择卡。" : "herdr 未连接，读不了终端列表，请稍后刷新。");
-      return;
-    }
+  async function terminalCard(workspace: WorkspaceSummary, rev: number): Promise<FeishuCard | string> {
     let terminals: TerminalSummary[];
     try {
-      terminals = await herdr.listTerminals(workspaceId);
+      terminals = await herdr.listTerminals(workspace.id);
     } catch (err) {
       logErr("listTerminals", err);
-      await safeSendText(chatId, "终端列表读取失败，请稍后刷新。");
-      return;
+      return "终端列表读取失败，请稍后刷新。";
     }
-    const painted = await paintCard(chatId, messageId, cards.sessionPicker({
+    return cards.sessionPicker({
       workspace,
       terminals,
       pickerRevision: rev,
       currentPaneKey: state.binding?.target?.paneKey ?? null,
       connected: true,
       truncated: herdr.truncated(),
-    }), "刷新失败：卡片更新失败");
-    if (painted) await rememberPicker(messageId);
-  }
-
-  async function sendNavigationCard(chatId: string, card: FeishuCard): Promise<void> {
-    if (closed) return;
-    await feishu.sendCard(chatId, card);
+    });
   }
 
   function workspaceOf(scope: BindingScope): WorkspaceSummary | null {
     return herdr.listWorkspaces().find((w) => w.id === scope.target.worktreeId) ?? null;
   }
 
-  async function sendStatus(chatId: string): Promise<void> {
+  async function statusCard(): Promise<FeishuCard | string> {
     const scope = currentScope();
     if (!scope) {
-      await safeSendText(chatId, "当前未绑定终端，请先选择终端。");
-      return;
+      return "当前未绑定终端，请先选择终端。";
     }
     if (!herdr.isReady()) {
-      await safeSendText(chatId, "herdr 未连接，无法读取当前终端状态。");
-      return;
+      return "herdr 未连接，无法读取当前终端状态。";
     }
     try {
       const terminal = await verifyBound(scope);
       if (!herdr.isReady()) {
-        await safeSendText(chatId, "herdr 未连接，无法读取当前终端状态。");
-        return;
+        return "herdr 未连接，无法读取当前终端状态。";
       }
       if (!terminal) {
-        await safeSendText(chatId, "当前终端不可用（不存在或已关闭），请重新选择终端。");
-        return;
+        return "当前终端不可用（不存在或已关闭），请重新选择终端。";
       }
-      await sendNavigationCard(chatId, cards.current({ terminal, workspace: workspaceOf(scope) }));
+      return cards.current({ terminal, workspace: workspaceOf(scope) });
     } catch (err) {
       logErr("read status", err);
-      await safeSendText(chatId, "状态读取失败，请稍后重试。");
+      return "状态读取失败，请稍后重试。";
     }
   }
 
   /** herdr 没有对话记录：/history 只给终端画面，没有“更早”可翻。 */
-  async function sendHistory(chatId: string, more: boolean): Promise<void> {
+  async function historyCard(more: boolean): Promise<FeishuCard | string> {
     const scope = currentScope();
     if (!scope) {
-      await safeSendText(chatId, "当前未绑定终端，请先选择终端。");
-      return;
+      return "当前未绑定终端，请先选择终端。";
     }
     if (more) {
-      await safeSendText(chatId, "herdr 没有对话记录，/history 显示的是终端画面，没有更早的内容。");
-      return;
+      return "herdr 没有对话记录，/history 显示的是终端画面，没有更早的内容。";
     }
     if (!herdr.isReady()) {
-      await safeSendText(chatId, "herdr 未连接，历史未读取。");
-      return;
+      return "herdr 未连接，历史未读取。";
     }
     try {
       const terminal = await verifyBound(scope);
       if (!terminal) {
-        await safeSendText(chatId, "当前终端不可用（不存在或已关闭），无法读取历史。");
-        return;
+        return "当前终端不可用（不存在或已关闭），无法读取历史。";
       }
       const page = await readHistory(herdr, terminal);
-      await feishu.sendCard(chatId, cards.history({
+      return cards.history({
         terminal, workspace: workspaceOf(scope), messages: page.messages, hasOlder: page.hasOlder, screen: page.screen,
-      }));
+      });
     } catch (err) {
       // SDK/CLI 的错误对象可能带着终端内容：只记类型，不记原始消息。
       logInfo("session.history.failed", { errorType: err instanceof Error ? err.name : typeof err });
-      await safeSendText(chatId, "历史读取或发送失败，请稍后重试。");
+      return "历史读取或发送失败，请稍后重试。";
     }
   }
 
@@ -620,6 +572,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     interrupt: "打断（先发 Esc，轮次停下后再发；没停下就排队）",
   };
 
+  async function setBehavior(value: SendBehavior): Promise<void> {
+    state.sendBehavior = value;
+    try {
+      await enqueueSave();
+    } catch (err) {
+      logErr("save send behavior", err);
+    }
+  }
+
   /** /behavior 切换忙时处置方式；/queue 查看或清空队列。都是本地命令，不产生 agent turn。 */
   async function handleQueueCommands(chatId: string, command: "/behavior" | "/queue", args: string[]): Promise<void> {
     if (command === "/behavior") {
@@ -635,12 +596,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await safeSendText(chatId, "用法：/behavior queue|steer|interrupt");
         return;
       }
-      state.sendBehavior = value;
-      try {
-        await enqueueSave();
-      } catch (err) {
-        logErr("save send behavior", err);
-      }
+      await setBehavior(value);
       await safeSendText(chatId, `已切换为：${BEHAVIOR_LABEL[value]}`);
       return;
     }
@@ -665,15 +621,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       await safeSendText(chatId, "用法：/queue 或 /queue clear");
       return;
     }
+    await safeSendText(chatId, queueText(key));
+  }
+
+  function queueText(key: string): string {
     const queue = state.queue[key] ?? [];
     if (queue.length === 0) {
-      await safeSendText(chatId, `队列为空。当前方式：${BEHAVIOR_LABEL[state.sendBehavior]}`);
-      return;
+      return `队列为空。当前方式：${BEHAVIOR_LABEL[state.sendBehavior]}`;
     }
     const lines = queue
       .map((q, i) => `${i + 1}. ${q.text.replace(/\s+/g, " ").slice(0, 80)}`)
       .join("\n");
-    await safeSendText(chatId, `排队中 ${queue.length} 条（本轮结束后逐条发送）：\n${lines}\n\n用 /queue clear 清空。`);
+    return `排队中 ${queue.length} 条（本轮结束后逐条发送）：\n${lines}\n\n用 /queue clear 清空。`;
   }
 
   async function enqueueMessage(key: string, text: string): Promise<{ ok: true; depth: number } | { ok: false; reason: "full" }> {
@@ -877,36 +836,50 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   }
 
   /** 状态页：只读，不改绑定。herdr、宿主机、终端三层一起看。 */
-  async function sendOverview(chatId: string): Promise<void> {
+  async function overviewCard(): Promise<FeishuCard | string> {
     let status: StatusSnapshot;
     try {
       status = await herdr.readStatus();
     } catch (err) {
       logErr("overview", err);
-      await safeSendText(chatId, "状态读取失败，请稍后重试。");
-      return;
+      return "状态读取失败，请稍后重试。";
     }
     const bound = state.binding?.target ?? null;
-    await sendNavigationCard(
-      chatId,
-      cards.overview({
-        workspaces: herdr.listWorkspaces(),
-        currentPaneKey: bound?.paneKey ?? null,
-        boundWorktreeId: bound?.worktreeId ?? null,
-        boundChatId: state.binding?.chatId ?? null,
-        status,
-      }),
-    );
+    return cards.overview({
+      workspaces: herdr.listWorkspaces(),
+      currentPaneKey: bound?.paneKey ?? null,
+      boundWorktreeId: bound?.worktreeId ?? null,
+      boundChatId: state.binding?.chatId ?? null,
+      status,
+    });
   }
 
-  async function navigate(chatId: string, destination: "sessions" | "status" | "overview" | "history" | "help" | "commands"): Promise<void> {
+  type Destination = Extract<CardAction, { action: "navigate" }>["destination"];
+
+  async function navigationCard(destination: Exclude<Destination, "sessions">, more = false): Promise<FeishuCard | string> {
     switch (destination) {
-      case "sessions": return sendPicker(chatId);
-      case "overview": return sendOverview(chatId);
-      case "status": return sendStatus(chatId);
-      case "history": return sendHistory(chatId, false);
+      case "overview": return overviewCard();
+      case "status": return statusCard();
+      case "history": return historyCard(more);
+      case "queue": return cards.queue({
+        text: state.binding?.target ? queueText(targetKey(state.binding.target)) : "当前未绑定终端，没有队列。",
+        behavior: state.sendBehavior, labels: BEHAVIOR_LABEL,
+      });
       case "help":
-      case "commands": return sendNavigationCard(chatId, cards.help({ commands: destination === "commands" }));
+      case "commands": return cards.help({ commands: destination === "commands" });
+    }
+  }
+
+  async function navigate(chatId: string, destination: Destination, more = false): Promise<void> {
+    if (destination === "sessions") return sendPicker(chatId);
+    const card = await navigationCard(destination, more);
+    if (closed) return;
+    if (typeof card === "string") return safeSendText(chatId, card);
+    try {
+      await feishu.sendCard(chatId, card);
+    } catch (err) {
+      logInfo("session.navigation.failed", { destination, errorType: err instanceof Error ? err.name : typeof err });
+      await safeSendText(chatId, "卡片发送失败，请稍后重试。");
     }
   }
 
@@ -1008,7 +981,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         if (args.length) await safeSendText(msg.chatId, "用法：/help");
         else await navigate(msg.chatId, "help");
       } else if (!args.length || (args.length === 1 && args[0] === "more")) {
-        await sendHistory(msg.chatId, args.length === 1);
+        await navigate(msg.chatId, "history", args.length === 1);
       } else await safeSendText(msg.chatId, "用法：/history 或 /history more");
       return;
     }
@@ -1217,21 +1190,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }, pickerMessageId);
   }
 
-  /** 绑定已经翻转：落盘，然后把点的那张卡改成“当前终端”。卡片失败不回滚，只发文字确认。 */
-  async function settleSwitch(cardMessageId: string, summary: TerminalSummary): Promise<void> {
+  async function settleSwitch(summary: TerminalSummary): Promise<FeishuCard | string> {
     try {
       await enqueueSave();
     } catch (err) {
       logErr("save binding", err);
     }
     const bound = currentScope();
-    if (!bound) return;
-    await paintCard(
-      bound.chatId,
-      cardMessageId,
-      cards.current({ terminal: summary, workspace: workspaceOf(bound) }),
-      "已切换到新终端，但卡片更新失败，下次打开选择卡即可看到最新状态。",
-    );
+    if (!bound) return "终端已解绑";
+    return cards.current({ terminal: summary, workspace: workspaceOf(bound) });
   }
 
   /** 新开或启动的终端回来了：取一下摘要就切过去，并把选择卡改成“当前终端”。 */
@@ -1247,31 +1214,33 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     if (!summary) summary = startingSummary(ref, agent);
     else if (agent && summary.agent === null) summary = { ...summary, agent, title: summary.title === "shell" ? agent : summary.title };
     adoptTerminal(state.binding?.chatId ?? "", ref.worktreeId, summary, pickerMessageId);
-    await settleSwitch(pickerMessageId, summary);
+    const card = await settleSwitch(summary);
+    if (closed || typeof card === "string" || !state.binding) return;
+    try {
+      await feishu.updateCard(pickerMessageId, card);
+    } catch (err) {
+      logErr(`updateCard ${short(pickerMessageId)}`, err);
+      await safeSendText(state.binding.chatId, "已切换到新终端，但卡片更新失败，下次打开选择卡即可看到最新状态。");
+    }
   }
 
-  /**
-   * 切到一个终端：核对它还在（在后台，不在 3 秒的卡片回调里等），按它此刻所在的 workspace 绑定，
-   * 把点的那张卡改成“当前终端”。pickerMessageId 非空时这张卡也成为当前选择卡。
-   */
   async function switchToTerminal(
-    chatId: string, worktreeId: string, paneKey: string, cardMessageId: string, pickerMessageId: string | null,
-  ): Promise<void> {
+    chatId: string, worktreeId: string, paneKey: string, pickerMessageId: string | null,
+  ): Promise<CardResponse> {
     let summary: TerminalSummary | null = null;
     try {
       summary = await herdr.getTerminalFresh({ worktreeId, paneKey, handle: paneKey });
     } catch (err) {
       logErr(`verify ${short(paneKey)}`, err);
     }
-    if (closed) return;
+    if (closed) return toast("error", "服务已关闭");
     if (!summary?.handle) {
-      await safeSendText(chatId, !herdr.isReady()
+      return toast("warning", !herdr.isReady()
         ? "未切换：herdr 未连接，保留原绑定。"
         : "未切换：目标终端不存在，保留原绑定。");
-      return;
     }
     adoptTerminal(chatId, worktreeId, summary, pickerMessageId);
-    await settleSwitch(cardMessageId, summary);
+    return raw(await settleSwitch(summary));
   }
 
   async function handleSelect(evt: IncomingCardAction, action: Extract<CardAction, { action: "select_terminal" }>): Promise<CardResponse> {
@@ -1282,15 +1251,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       return toast("info", "已是当前终端，无需切换");
     }
     if (!herdr.isReady()) return toast("error", "herdr 未连接，无法核对终端");
-    runBackground(switchToTerminal(binding?.chatId ?? evt.chatId, action.worktreeId, action.paneKey, evt.messageId, evt.messageId), "select_terminal");
-    return toast("loading", "正在切换终端…");
+    return switchToTerminal(binding?.chatId ?? evt.chatId, action.worktreeId, action.paneKey, evt.messageId);
   }
 
-  /**
-   * 未绑定终端短卡上的“切到这个终端”：终端还在就切过去，这张卡改成“当前终端”。
-   * 核对要走一次 CLI，可能比 3 秒的卡片回调还慢，所以放后台；回调立刻回“正在切换”，
-   * 结果让这张卡自己更新，或者发一条文字说明。
-   */
   async function handleSwitchTerminal(evt: IncomingCardAction, action: Extract<CardAction, { action: "switch_terminal" }>): Promise<CardResponse> {
     // 只能由绑定所在的那个聊天点：转发出去的短卡在群聊里被点，不能把绑定写进群聊。
     if (state.binding === null || state.binding.chatId !== evt.chatId) return toast("error", "无操作权限");
@@ -1299,8 +1262,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     if (bound?.paneKey === action.paneKey && bound.worktreeId === action.worktreeId) {
       return toast("info", "已是当前终端，无需切换");
     }
-    runBackground(switchToTerminal(state.binding.chatId, action.worktreeId, action.paneKey, evt.messageId, null), "switch_terminal");
-    return toast("loading", "正在切换终端…");
+    return switchToTerminal(state.binding.chatId, action.worktreeId, action.paneKey, null);
   }
 
   /** 第二层选择卡上的“新开终端”：开一个普通终端并自动切过去。 */
@@ -1328,31 +1290,19 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return toast("loading", "正在新开终端…");
   }
 
-  /** 第二层选择卡上的“启动 agent”：先把这张卡换成 agent CLI 的列表。 */
+  /** 终端选择卡上的“启动 agent”：先把这张卡换成 agent CLI 的列表。 */
   async function handleLaunchAgent(evt: IncomingCardAction, action: Extract<CardAction, { action: "launch_agent" }>): Promise<CardResponse> {
     if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
     if (!herdr.isReady()) return toast("error", "herdr 未连接，启动不了 agent");
-    const chatId = state.binding?.chatId ?? evt.chatId;
-    runBackground(
-      (async () => {
-        let agents: Array<{ id: string; name: string }>;
-        try {
-          agents = await herdr.listInstalledAgents(action.worktreeId);
-        } catch (err) {
-          logErr("listInstalledAgents", err);
-          await safeSendText(chatId, "读不到已安装的 agent CLI，请稍后再试。");
-          return;
-        }
-        const workspace = herdr.listWorkspaces().find((w) => w.id === action.worktreeId);
-        if (!workspace) {
-          await safeSendText(chatId, "这个 workspace 已不可用，请重新打开选择卡。");
-          return;
-        }
-        await paintCard(chatId, evt.messageId, cards.agentPicker({ workspace, agents, pickerRevision: action.pickerRevision }), "没能打开 agent 列表：卡片更新失败");
-      })(),
-      "launch_agent",
-    );
-    return toast("loading", "正在读取已安装的 agent…");
+    const workspace = herdr.listWorkspaces().find(w => w.id === action.worktreeId);
+    if (!workspace) return toast("warning", "这个 workspace 已不可用，请重新打开选择卡。");
+    try {
+      const agents = await herdr.listInstalledAgents(action.worktreeId);
+      return raw(cards.agentPicker({ workspace, agents, pickerRevision: action.pickerRevision }));
+    } catch (err) {
+      logErr("listInstalledAgents", err);
+      return toast("error", "读不到已安装的 agent CLI，请稍后再试。");
+    }
   }
 
   /** 在 agent CLI 列表上点了一个：启动它并自动切过去。 */
@@ -1471,23 +1421,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     evt: IncomingCardAction, rev: number, page: number, level: { workspaceId?: string; session?: string },
   ): Promise<CardResponse> {
     if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
-    // 列表查询和卡片更新都是网络调用。卡片回调必须在 3 秒内返回，所以耗时工作放后台。
-    const chatId = state.binding?.chatId ?? evt.chatId;
-    runBackground(
-      // 刷新留在卡上按钮带着的那一层；那一层已经没了就往上退一层。
-      (async () => {
-        const { workspaceId, session } = level;
-        if (herdr.isReady() && workspaceId && herdr.listWorkspaces().some((w) => w.id === workspaceId)) {
-          await paintSessionPicker(chatId, workspaceId, evt.messageId, rev);
-        } else if (session) {
-          await paintWorkspacePicker(chatId, evt.messageId, session, page, rev);
-        } else {
-          await paintHerdrSessionPicker(chatId, evt.messageId, page, rev);
-        }
-      })(),
-      "refresh_picker",
-    );
-    return toast("loading", "正在刷新…");
+    const { workspaceId, session } = level;
+    const workspace = workspaceId && herdr.isReady() && herdr.listWorkspaces().find(w => w.id === workspaceId);
+    const card = workspace
+      ? await terminalCard(workspace, rev)
+      : session ? workspaceCard(session, page, rev) : herdrSessionCard(page, rev);
+    if (typeof card !== "string") await rememberPicker(evt.chatId, evt.messageId, rev);
+    return raw(card);
   }
 
   /** 需要处理卡上的按键。发键之前重新核对终端，旧卡上的按键不能落到新的提示或 shell 里。 */
@@ -1548,13 +1488,20 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     if (closed) return toast("error", "服务已关闭");
     const action = evt.action;
     switch (action.action) {
+      case "set_behavior":
+        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
+        await setBehavior(action.behavior);
+        return raw(await navigationCard("queue"));
       case "navigate": {
-        runBackground(navigate(evt.chatId, action.destination), "navigate");
-        return toast("loading", "正在打开…");
+        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
+        if (action.destination === "sessions") {
+          return handlePickerRefresh(evt, (state.binding?.pickerRevision ?? 0) + 1, 0, {});
+        }
+        return raw(await navigationCard(action.destination));
       }
       case "history_page":
-        runBackground(sendHistory(evt.chatId, !action.latest), "history_page");
-        return toast("loading", "正在读取历史…");
+        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
+        return raw(await historyCard(!action.latest));
       case "reply_refresh":
         if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
         return liveReplies.refreshReply(evt.messageId)
@@ -1571,31 +1518,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }
         return toast("success", action.live ? "已改为实时刷新" : "已改为手动刷新：点“刷新”更新画面");
       }
-      case "select_session": {
-        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
-        runBackground(paintWorkspacePicker(evt.chatId, evt.messageId, action.session, 0, action.pickerRevision), "select_session");
-        return toast("loading", "正在打开…");
-      }
-      case "back_sessions": {
-        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
-        runBackground(paintHerdrSessionPicker(evt.chatId, evt.messageId, 0, action.pickerRevision), "back_sessions");
-        return toast("loading", "正在返回…");
-      }
-      case "select_workspace": {
-        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
-        runBackground(paintSessionPicker(evt.chatId, action.workspaceId, evt.messageId, action.pickerRevision), "select_workspace");
-        return toast("loading", "正在打开…");
-      }
-      case "back_workspaces": {
-        if (!isBoundChat(evt.chatId)) return toast("error", "无操作权限");
-        runBackground(
-          action.session
-            ? paintWorkspacePicker(evt.chatId, evt.messageId, action.session, 0, action.pickerRevision)
-            : paintHerdrSessionPicker(evt.chatId, evt.messageId, 0, action.pickerRevision),
-          "back_workspaces",
-        );
-        return toast("loading", "正在返回…");
-      }
+      case "select_session":
+      case "back_workspaces":
+        return handlePickerRefresh(evt, action.pickerRevision, 0, { session: action.session });
+      case "back_sessions":
+        return handlePickerRefresh(evt, action.pickerRevision, 0, {});
+      case "select_workspace":
+        return handlePickerRefresh(evt, action.pickerRevision, 0, action);
       case "select_terminal":
         return handleSelect(evt, action);
       case "new_terminal":

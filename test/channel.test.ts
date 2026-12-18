@@ -289,16 +289,33 @@ describe("cardAction 监听", () => {
     await feishu.stop();
   });
 
-  test("合法点击返回 session 的 toast", async () => {
+  test("选择器只接受 SDK option 中的忙时方式", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    for (const option of ["bad", "steer"]) {
+      await fake.handlers["cardAction"]?.({ ...cardEvt({}), action: {
+        tag: "select_static", name: "send_behavior", option, value: { revision: 1, action: "set_behavior" },
+      } });
+    }
+    expect(session.handleCardAction).toHaveBeenCalledTimes(1);
+    expect(session.handleCardAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: { action: "set_behavior", behavior: "steer" },
+    }));
+    await feishu.stop();
+  });
+
+  test("快速回调直接返回 raw 卡和 toast，不再 PATCH", async () => {
     const { feishu, fake } = setup();
     const session = makeSession({
       handleCardAction: vi
         .fn()
-        .mockResolvedValue({ toast: { type: "success", content: "已绑定" } }),
+        .mockResolvedValue({ toast: { type: "success", content: "已绑定" }, card: { type: "raw", data: { schema: "2.0" } } }),
     });
     await feishu.start(session);
-    const res = await fake.handlers["cardAction"]?.(cardEvt(VALID_SELECT));
-    expect(res).toEqual({ toast: { type: "success", content: "已绑定" } });
+    const res = await fake.handlers["cardAction"]?.(cardEvt({ revision: 77, ...VALID_SELECT }));
+    expect(fake.updated).toHaveLength(0);
+    expect(res).toEqual({ toast: { type: "success", content: "已绑定" }, card: { type: "raw", data: { schema: "2.0" } } });
     expect(session.handleCardAction).toHaveBeenCalledWith(
       expect.objectContaining({ action: VALID_SELECT }),
     );
@@ -353,11 +370,11 @@ describe("cardAction 监听", () => {
     await feishu.stop();
   });
 
-  test("2.5 秒超时返回 loading，后台继续且 rejection 不泄漏", async () => {
+  test("2.5 秒超时返回 loading，后台只更新一次原消息", async () => {
     vi.useFakeTimers();
     try {
       const { feishu, fake } = setup();
-      let resolveLater!: (v: { toast: { type: string; content: string } }) => void;
+      let resolveLater!: (v: { toast: { type: string; content: string }; card: { type: string; data: object } }) => void;
       const pending = new Promise<{ toast: { type: string; content: string } }>((r) => {
         resolveLater = r;
       });
@@ -370,8 +387,9 @@ describe("cardAction 监听", () => {
       expect(settled).toHaveLength(1);
       expect(settled[0]).toEqual({ toast: { type: "loading", content: "正在处理…" } });
       // 后台继续完成：先 resolve 再让 race 清掉 timer，不抛。
-      resolveLater({ toast: { type: "success", content: "done" } });
+      resolveLater({ toast: { type: "success", content: "done" }, card: { type: "raw", data: { schema: "2.0" } } });
       await vi.advanceTimersByTimeAsync(0);
+      expect(fake.updated).toEqual([{ messageId: "om_card", card: { schema: "2.0" } }]);
       await feishu.stop();
     } finally {
       vi.useRealTimers();

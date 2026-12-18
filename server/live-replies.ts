@@ -9,7 +9,6 @@ import type {
   TerminalSummary,
 } from "./contracts.js";
 import { PHASE, targetKey } from "./contracts.js";
-import { excerpt } from "./history.js";
 import { idHint, logError, logInfo } from "./log.js";
 
 /** waiting 与 blocked 都表示 CLI 在等人操作。 */
@@ -248,7 +247,8 @@ export function createLiveReplies(deps: {
       } else {
         const sent = await bounded(feishu.sendCard(s.chatId, card));
         if (sent instanceof WriteTimeout) throw new Error("create timed out");
-        if (t) t.messageId = sent;
+        // 新消息本身会通知用户，只有原卡更新才需要另发完成提醒。
+        return;
       }
       finalized = true;
     } catch { /* 只有卡片操作失败，才把正文并进提醒。 */ }
@@ -268,7 +268,7 @@ export function createLiveReplies(deps: {
       const view: ReplyView = {
         title: endRow.title, phase: PHASE.DONE, updatedAt: now(),
         startedAt: t?.startedAt ?? endRow.stateStartedAt,
-        text: excerpt(text, FINAL_TEXT_LIMIT), incomplete: true, tool: null, screen: null,
+        text: text.trimEnd().slice(-FINAL_TEXT_LIMIT), incomplete: true, tool: null, screen: null,
       };
       await writeFinalCard(s, t, view, reminder);
     } catch (err) {

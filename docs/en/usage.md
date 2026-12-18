@@ -8,6 +8,8 @@ The bot's replies and button labels are in Chinese. This guide quotes them exact
 
 Two terms come up repeatedly. The **target** is the one terminal the chat is bound to; the plain text you send goes to it. A terminal is one herdr pane: an agent such as claude or codex, or a plain shell. The **reply card** is the card the bot keeps for each turn and updates while the agent works.
 
+Send `/help` for the two-column menu. Choose **选择终端** to pick a terminal, or **消息队列** to inspect the queue and switch between queue, steer and interrupt. **刷新** refreshes the same card and **返回帮助** returns to the menu. Slow actions show “正在处理…”. For long output, **展开前文** reveals the lines above the visible tail.
+
 ## Pick a session, a workspace and a terminal
 
 Send `/sessions`, or send any text while nothing is bound. The bot answers with a card titled "herdr · 选择 session".
@@ -33,7 +35,7 @@ The bot then sends the reply card for the turn and updates it at most once a sec
 
 A reply card in progress has two buttons. **刷新** reads the screen now and updates the card. **改为手动刷新** turns automatic updates off: from then on the reply card is updated only when it is created, when you press **刷新**, and when the turn ends. The card then says "手动刷新：点“刷新”更新画面，本轮结束时自动更新。" and the button becomes **改为实时刷新**. The setting applies to every terminal and to later turns, and survives a restart. In manual mode the attention card and the "已完成" reminder are sent as usual.
 
-When the turn ends, the header becomes "herdr · 已完成" and the card shows the last 20 lines of the screen, followed by "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。". These lines include the agent CLI's own interface (input box, status bar), not only the answer. The final card appears a few seconds after the agent goes idle. The bot also sends a text message, "`<title>` · 已完成".
+When the turn ends, the header becomes "herdr · 已完成" and the card shows the last 20 lines of the screen, followed by "回答不完整（只有终端画面的尾部），请到 herdr 查看完整内容。". These lines include the agent CLI's own interface (input box, status bar), not only the answer. The final card appears a few seconds after the agent goes idle. When updating an existing card, the bot also sends "`<title>` · 已完成". A new completion card needs no separate text alert.
 
 If the agent quits or its terminal is closed during a turn, the header becomes "herdr · 已结束" with the reason "agent 已退出", and the text message says "`<title>` · agent 已退出".
 
